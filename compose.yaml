@@ -1,0 +1,39 @@
+x-sensor: &sensor
+  ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+  ROS_LOCALHOST_ONLY: "0"
+  G1_DDS_INTERFACE: ${G1_DDS_INTERFACE:-lo}
+  G1_DEPTH_TOPIC: ${G1_DEPTH_TOPIC:-/camera/camera/depth/image_rect_raw}
+  G1_DEPTH_ENCODING: ${G1_DEPTH_ENCODING:-16UC1}
+  G1_DEPTH_WIDTH: ${G1_DEPTH_WIDTH:-424}
+  G1_DEPTH_HEIGHT: ${G1_DEPTH_HEIGHT:-240}
+
+services:
+  deploy:
+    image: g1-depth-deploy:php-d435i
+    pull_policy: never
+    build:
+      context: .
+      target: deploy
+    network_mode: host
+    environment:
+      <<: *sensor
+      G1_DEPTH_SHM_HZ: ${G1_DEPTH_SHM_HZ:-10}
+      G1_DEPTH_START_TIMEOUT: ${G1_DEPTH_START_TIMEOUT:-30}
+      LOGURU_LEVEL: INFO
+      WANDB_MODE: disabled
+    init: true
+    stdin_open: true
+    tty: true
+
+  simulator:
+    profiles: [sim]
+    image: g1-depth-sim:php-d435i
+    pull_policy: never
+    build:
+      context: .
+      target: sim
+    network_mode: none
+    ipc: shareable
+    environment:
+      <<: *sensor
+    init: true

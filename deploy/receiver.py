@@ -1,0 +1,101 @@
+"""The shared ROS 2 receiver for the hardware and simulator deploys."""
+
+import signal
+import time
+from dataclasses import dataclass
+from multiprocessing import shared_memory
+
+
+@dataclass(frozen=True)
+class DepthInput:
+    topic: str
+    encoding: str
+    width: int
+    height: int
+    output_hz: float
+
+
+SHM_NAME = "depth_img_shm"
+
+
+def relay_depth(config: DepthInput, ready, stop) -> None:
+    """Own the depth block and publish the upstream liveness heartbeat."""
+    # Keep ROS and Unitree SDK initialization in different processes.
+    import numpy as np
+    import rclpy
+    import torch
+    from rclpy.node import Node
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from rclpy.signals import SignalHandlerOptions
+    from sensor_msgs.msg import Image
+
+    from holosoma_inference.sensors.depth_heartbeat import (
+        STATE_FAILED,
+        STATE_RECONNECTING,
+        DepthHeartbeatPublisher,
+        default_heartbeat_endpoint,
+    )
+
+    from deploy.depth import POLICY_SHAPE, decode_image, php_tensor
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    torch.set_num_threads(1)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = Node("php_depth_receiver")
+    block = None
+    target = None
+    heartbeat = None
+    pending = None
+    sequence = 0
+    last_frame = 0.0
+    last_heartbeat = 0.0
+    period = 1.0 / config.output_hz
+
+    def receive(image: Image) -> None:
+        nonlocal pending
+        pending = image
+
+    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
+
+    try:
+        heartbeat = DepthHeartbeatPublisher(default_heartbeat_endpoint(SHM_NAME))
+        node.create_subscription(Image, config.topic, receive, qos)
+        node.get_logger().info(f"Waiting for {config.topic} ({config.encoding}, {config.width}x{config.height})")
+        while not stop.is_set():
+            rclpy.spin_once(node, timeout_sec=0.02)
+            now = time.monotonic()
+            frame = None
+            if pending is not None and now - last_frame >= period:
+                image, pending = pending, None
+                try:
+                    if (image.encoding, image.width, image.height) != (config.encoding, config.width, config.height):
+                        raise ValueError(f"received {image.encoding} {image.width}x{image.height}")
+                    frame = php_tensor(decode_image(image))
+                except ValueError as error:
+                    node.get_logger().warning(f"Discarding depth frame: {error}", throttle_duration_sec=2.0)
+
+            if frame is not None:
+                if block is None:
+                    block = shared_memory.SharedMemory(name=SHM_NAME, create=True, size=frame.nbytes)
+                    target = np.ndarray(POLICY_SHAPE, dtype=np.float32, buffer=block.buf)
+                np.copyto(target, frame)
+                sequence += 1
+                last_frame = last_heartbeat = now
+                heartbeat.publish(sequence)
+                if sequence == 1:
+                    node.get_logger().info(f"First frame written to {SHM_NAME} {POLICY_SHAPE}, {frame.nbytes} bytes")
+                    ready.set()
+            elif sequence and now - last_heartbeat >= 0.1:
+                # Keep reporting the same sequence on a pause. The policy tracks its age locally.
+                state = STATE_FAILED if now - last_frame >= 0.5 else STATE_RECONNECTING
+                heartbeat.publish(sequence, state)
+                last_heartbeat = now
+    finally:
+        if heartbeat is not None:
+            heartbeat.close()
+        if block is not None:
+            target = None
+            block.close()
+            block.unlink()
+        node.destroy_node()
+        rclpy.try_shutdown()

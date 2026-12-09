@@ -1,0 +1,9 @@
+services:
+  simulator:
+    environment:
+      G1_SIM_HEADLESS: "False"
+      DISPLAY: ${DISPLAY:?Set DISPLAY to a local X11 server}
+      XAUTHORITY: /run/sim-xauthority
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${XAUTHORITY:?Set XAUTHORITY to the session cookie file}:/run/sim-xauthority:ro

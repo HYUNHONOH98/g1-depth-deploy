@@ -1,0 +1,4 @@
+services:
+  deploy:
+    network_mode: service:simulator
+    ipc: service:simulator
