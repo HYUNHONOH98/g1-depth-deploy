@@ -1,4 +1,6 @@
 .env
+.notion.env
 offline/
+rollouts/
 __pycache__/
 *.pyc

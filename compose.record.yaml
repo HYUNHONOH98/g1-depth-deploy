@@ -1,0 +1,13 @@
+services:
+  deploy:
+    environment:
+      G1_TRACE_DIR: /rollouts
+      G1_TRACE_SOURCE: ${G1_TRACE_SOURCE:-real}
+      G1_TRACE_RUN_ID: ${G1_TRACE_RUN_ID:-}
+      G1_TRACE_POLICY_TENSORS: ${G1_TRACE_POLICY_TENSORS:-0}
+    volumes:
+      - ${G1_ROLLOUTS_DIR:-./rollouts}:/rollouts
+
+  simulator:
+    environment:
+      G1_SIM_PUBLISH_ODOM: "1"

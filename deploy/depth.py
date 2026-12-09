@@ -7,6 +7,7 @@ from torch.nn.functional import interpolate
 ENCODINGS = {"16UC1": ("u2", 0.001), "32FC1": ("f4", 1.0)}
 CAMERA_SHAPE = (60, 106)
 POLICY_SHAPE = (1, 1, 58, 87)
+DEPTH_CROP = (2, 0, 4, 4)  # top, bottom, left, right on the policy camera raster
 NEAR_M = 0.3
 FAR_M = 3.0
 EMPTY_THRESHOLD_M = 0.15
@@ -33,7 +34,8 @@ def php_tensor(depth_m: np.ndarray) -> np.ndarray:
         depth = interpolate(torch.from_numpy(depth)[None, None], size=CAMERA_SHAPE, mode="nearest-exact")[0, 0].numpy()
 
     # Matches the D435i route in Holosoma's DepthShmPlugin for the 106x60 raster.
-    cropped = np.clip(depth[2:, 4:-4], NEAR_M, FAR_M)
+    top, bottom, left, right = DEPTH_CROP
+    cropped = np.clip(depth[top : depth.shape[0] - bottom, left : depth.shape[1] - right], NEAR_M, FAR_M)
     resized = interpolate(
         torch.from_numpy(cropped)[None, None], size=POLICY_SHAPE[-2:], mode="bicubic", align_corners=False, antialias=True
     ).numpy()

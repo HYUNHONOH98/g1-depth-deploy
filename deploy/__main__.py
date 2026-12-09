@@ -8,7 +8,8 @@ import sys
 import time
 from pathlib import Path
 
-from deploy.receiver import DepthInput, relay_depth
+from deploy import receiver
+from deploy.receiver import DepthInput, DepthStamp, relay_depth
 
 
 def deploy() -> None:
@@ -26,11 +27,15 @@ def deploy() -> None:
         width=int(os.environ.get("G1_DEPTH_WIDTH", 424)),
         height=int(os.environ.get("G1_DEPTH_HEIGHT", 240)),
         output_hz=float(os.environ.get("G1_DEPTH_SHM_HZ", 10)),
+        latched_camera_info=os.environ.get("G1_TRACE_SOURCE") == "sim",
     )
 
     context = multiprocessing.get_context("spawn")
     ready, stop = context.Event(), context.Event()
-    worker = context.Process(target=relay_depth, args=(camera, ready, stop), name="php-depth-receiver")
+    recording = bool(os.environ.get("G1_TRACE_DIR"))
+    receiver.depth_stamp = context.RawValue(DepthStamp) if recording else None
+    worker = context.Process(target=relay_depth, args=(camera, ready, stop, receiver.depth_stamp),
+                             name="php-depth-receiver")
     worker.start()
     try:
         timeout = float(os.environ.get("G1_DEPTH_START_TIMEOUT", 30))
@@ -48,6 +53,8 @@ def deploy() -> None:
             "--task.interface", interface,
             "--task.model-path", repr(models),
         ]
+        if recording:
+            sys.argv[1:] += ["--task.policy-type", "depth_distillation_trace"]
         main()
     finally:
         stop.set()

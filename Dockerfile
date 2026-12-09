@@ -46,11 +46,21 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install 'torch==2.7.1+cpu' 'mujoco==3.6.0' mujoco-python-viewer '/build/holosoma/src/holosoma[unitree]' \
     && python -m holosoma.run_sim --help >/dev/null
 
+FROM sim-builder AS replay-builder
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install 'numpy<2' 'viser[urdf]==1.1.1' 'imageio-ffmpeg==0.6.0' 'plotly==7.2.0'
+
+FROM deploy-builder AS deploy-package
+WORKDIR /build/deploy-package
+COPY pyproject.toml .
+COPY deploy ./deploy
+RUN python -m pip install --no-deps --no-build-isolation .
+
 FROM runtime AS deploy
-COPY --from=deploy-builder /opt/venv /opt/venv
+COPY --from=deploy-package /opt/venv /opt/venv
 COPY --from=upstream /build/holosoma/LICENSE /build/holosoma/NOTICE /build/holosoma/THIRD_PARTY_LICENSES /usr/share/doc/holosoma/
+COPY --from=upstream /build/holosoma/src/holosoma/holosoma/data/robots/g1/main_mesh_collision_halfspherehand.urdf /opt/g1-telemetry/g1.urdf
 COPY --from=models /opt/models /opt/models
-COPY deploy /app/deploy
 COPY tests /app/tests
 CMD ["python", "-m", "deploy"]
 
@@ -59,7 +69,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libegl1 libegl-mesa0 libgl1-mesa-dri libosmesa6 libxrandr2 libxcursor1 libxi6 libxinerama1 \
         libopengl0 libsm6 libxext6 libxrender1 xvfb xauth \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=sim-builder /opt/venv /opt/venv
+COPY --from=replay-builder /opt/venv /opt/venv
 COPY --from=upstream /build/holosoma/LICENSE /build/holosoma/NOTICE /build/holosoma/THIRD_PARTY_LICENSES /usr/share/doc/holosoma/
 COPY sim /app/sim
+COPY replay /app/replay
 CMD ["bash", "/app/sim/run.sh"]

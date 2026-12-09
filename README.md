@@ -64,6 +64,61 @@ docker run --rm --pull never --network host --env-file .env \
 - 수신기는 프레임을 PHP의 `106×60` 카메라 격자로 샘플링한 뒤, 원본 D435i 프리셋의 crop, `0.3–3.0 m` clip, antialiased bicubic resize와 정규화를 적용한다. SHM은 `float32 (1, 1, 58, 87)`이다. SHM 갱신률은 기본 10 Hz다. 두 환경에 같은 전처리를 적용하며, 실기 카메라의 실제 시야, 장착 자세, 센서 지연은 장비에서 확인해야 한다. [원본 D435i 프리셋](https://github.com/amazon-far/holosoma/blob/4a0bf04cde5930af5ed59da797568d32be972525/src/holosoma/holosoma/config_values/plugin.py#L166-L182)
 - 수신기는 새 프레임마다 Holosoma heartbeat를 갱신한다. 정책이 활성화된 상태에서 프레임이 끊기면 stiff hold로 전환된다. 프레임 생존 시간은 수신기에서 측정하므로 sim과 실기의 ROS 헤더 시계가 달라도 같은 방식으로 동작한다.
 
+## 롤아웃 기록과 재생
+
+```bash
+bash scripts/run_sim2sim.sh --record         # 필요하면 --viewer 추가
+bash scripts/run_real.sh enp3s0 --record
+bash scripts/replay.sh rollouts/RUN_ID
+bash scripts/replay.sh --export rollouts/RUN_ID
+```
+
+`--record`는 콘솔에 경로를 출력하고 `rollouts/RUN_ID`에 기록한다. 저장 경로는 `G1_ROLLOUTS_DIR`로 지정할 수 있다. `Ctrl+C`로 끝내면 마지막 청크를 저장한다. Viser는 [localhost:8080](http://127.0.0.1:8080)에서 제어 지연과 주파수, 관절 한계, G1에 붙은 3D depth ray를 같은 타임라인으로 보여준다. `--export`는 재생용 MP4와 원본 ZIP을 만든다. ZIP을 풀면 Viser에서 다시 열 수 있다.
+
+| 기록 | 50 Hz 제어 틱마다 남는 값 |
+| --- | --- |
+| 제어 | 틱 시작부터 SDK에 명령을 넘길 때까지의 시간, low-state 읽기, 관측·추론, action 후처리와 명령 송신 단계 |
+| 주파수 | 제어 틱 간격, 연속된 student 실행 간격, 수신기가 공유 메모리에 쓴 depth 간격 |
+| Depth | 정책에 전달된 최신 depth, ROS 콜백 수신 후 대기·전처리·SHM 저장·읽기, 정책이 읽은 시점의 프레임 경과 시간 |
+| 관절 | 측정 위치·속도, SDK 목표각, motor-order 명령과 gain, 기록에 포함된 G1 URDF 위치·속도 한계 |
+| 자세 | IMU quaternion·각속도, 가능한 경우 별도 DDS odometry |
+
+`manifest.json`에는 관절 순서와 한계, 카메라 프리셋, ONNX 이름과 SHA-256, 기록 상태가 있다. `chunk_*.npz`는 제어 틱 순서의 NumPy 배열이다. Student 관측·출력 전체가 필요할 때는 `G1_TRACE_POLICY_TENSORS=1 bash scripts/run_sim2sim.sh --record`로 추가 저장한다. 실기와 `--notion`에서도 같은 환경변수를 사용할 수 있다.
+
+Depth ray는 카메라 위치에서 정책용 depth의 유효 표본까지 이어진다. 화면에서는 일부 픽셀을 일정한 간격으로 골라 ray를 그리며, 정책 전처리에서 최대 거리(기본 3 m)로 채워진 표본은 끝점을 생략한다. ROS `CameraInfo`를 받으면 그 내참수를 쓰고, 없으면 D435i 프리셋을 사용한다. 카메라 위치와 방향은 배포 프리셋의 장착값을 기준으로 한다. ROS 메시지의 헤더 시각은 따로 기록하며, Viser의 depth 지연은 배포 PC의 단조 시계로 잰 구간을 표시한다. SDK 시간은 배포 PC가 명령을 넘긴 시각이다.
+
+제어 루프는 SDK에 모터 명령을 넘긴 뒤 미리 할당한 공유 메모리 슬롯에 값을 복사한다. 낮은 CPU 우선순위의 별도 프로세스가 기록을 압축하고 디스크에 저장한다. 버퍼가 가득 찼거나 명령을 보낼 때 제어 주기의 95%가 이미 지났으면 해당 틱의 저장을 건너뛴다. 전체 누락은 `dropped_ticks`, 시간 여유가 부족해 건너뛴 틱은 `deadline_dropped_ticks`에 남는다. MP4 렌더링과 Notion 전송은 배포 프로세스 종료 후 실행한다.
+
+`--record`일 때 로컬 MuJoCo는 리플레이 위치를 위해 SDK odometry도 발행한다. 별도의 샘플러에서 읽은 최근 odometry와 읽은 시각(`odom_sample_ns`)을 기록한다. 실기에서 odometry가 없으면 Viser와 MP4의 루트 위치를 고정해 관절과 IMU 자세를 보여준다. 두 PC로 sim2sim을 하면 MuJoCo 컨테이너에 `-e G1_SIM_PUBLISH_ODOM=1`을 추가하고, 배포 PC에서 `G1_TRACE_SOURCE=sim bash scripts/run_real.sh enp3s0 --record`를 실행한다.
+
+### Notion에 원본과 영상 저장
+
+처음 연결할 때는 [Notion 토큰 발급과 페이지 연결 가이드](docs/notion.md)를 따라 설정한다. 토큰을 복사하는 위치, 대상 페이지 접근 권한, PC의 설정을 화면 캡처와 함께 안내한다.
+
+```bash
+bash scripts/run_sim2sim.sh --notion
+bash scripts/run_real.sh enp3s0 --notion
+bash scripts/replay.sh --notion rollouts/RUN_ID  # 이전 기록 업로드 또는 재시도
+```
+
+`--notion`은 배포 종료 후 MP4를 렌더링하고 `Experiment logs` 아래 `G1 Rollouts` 데이터베이스에 실행 한 건을 등록한다. 실행 페이지의 표에서 구간별 지연 P50/P95와 실행 주파수, 관절별 측정 위치 범위·최대 속도와 URDF 한계 초과 횟수를 확인할 수 있다. 영상에는 Viser와 같은 depth ray, 실행 주파수, 구간별 지연과 현재 틱의 관절 한계 초과 개수가 표시된다. 원본 ZIP으로 내려받으면 Viser에서 50 Hz 타임라인과 전체 관절 데이터를 탐색할 수 있다.
+
+매니페스트의 실행 환경으로 `Real deploy` 또는 `Sim2Sim (MuJoCo)`를 지정한다. 제목 날짜는 서울 시간 09:00 경계로 정하며, 재시도할 때는 `Run ID`로 기존 행을 찾아 사용한다.
+
+업로드는 인터넷 연결과 Notion 통합 토큰이 있는 PC에서 실행한다. 현장 PC가 오프라인이면 `--record`로 저장하고 나중에 그 폴더에서 `replay.sh --notion`을 실행한다. 큰 파일은 Notion의 multipart 업로드를 사용하며, 워크스페이스의 파일 크기 한도가 적용된다. [Notion 파일 업로드](https://developers.notion.com/guides/data-apis/working-with-files-and-media)
+
+### Notion에서 내려받아 재생
+
+`G1 Rollouts`에서 보고 싶은 행을 열고 개별 롤아웃 페이지 링크를 복사한다. 아래 명령은 API로 `rollout.zip`과 `replay.mp4`를 내려받고, Viser에 필요한 파일을 `rollouts/notion/RUN_ID`에 풀어준다.
+
+```bash
+read -r -p 'Notion rollout page URL: ' ROLLOUT_PAGE
+bash scripts/replay.sh --download "$ROLLOUT_PAGE"
+bash scripts/replay.sh rollouts/notion/RUN_ID
+```
+
+마지막 줄은 다운로드가 출력한 재생 명령을 그대로 실행해도 된다. Viser는 [localhost:8080](http://127.0.0.1:8080)에서 연다. 재생 단계는 오프라인에서도 가능하다. MP4는 일반 영상 플레이어에서 열 수 있다. [다운로드 옵션과 오류 해결](docs/notion.md#5-notion에서-내려받아-재생)
+
 ## 소스에서 다시 빌드
 
 인터넷이 있는 개발 PC에서 아래를 실행한다. 빌드와 테스트는 Docker 안에서 실행된다.

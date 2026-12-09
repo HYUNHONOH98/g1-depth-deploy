@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68,<81", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "g1-depth-deploy"
+version = "0.2.0"
+requires-python = ">=3.10"
+
+[project.entry-points."holosoma.policies.by_type"]
+depth_distillation_trace = "deploy.trace_policy:RecordedDepthPolicy"
+
+[tool.setuptools]
+packages = ["deploy"]
