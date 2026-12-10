@@ -1,10 +1,12 @@
 import json
+import re
 from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+CAMERA_FILENAME = re.compile(r"rgbd_[0-9]{19}\.npz")
 
 class Trace:
     """Index timestamps once and load one chunk of tensors at a time."""
@@ -15,6 +17,7 @@ class Trace:
         if self.manifest["format_version"] != 1:
             raise ValueError("Unsupported rollout format")
         self.chunks = sorted(path.glob("chunk_*.npz"))
+        self.camera_frames = sorted(file for file in path.glob("rgbd_*.npz") if CAMERA_FILENAME.fullmatch(file.name))
         if not self.chunks:
             raise ValueError(f"No recorded ticks in {path}")
 
@@ -23,8 +26,8 @@ class Trace:
             with np.load(chunk, allow_pickle=False) as data:
                 timestamps.append(data["tick_ns"])
         self.ends = np.cumsum([len(ticks) for ticks in timestamps])
-        ns = np.concatenate(timestamps)
-        self.seconds = (ns - ns[0]) / 1e9
+        self.tick_ns = np.concatenate(timestamps)
+        self.seconds = (self.tick_ns - self.tick_ns[0]) / 1e9
         self._cached_chunk = -1
         self._rows = {}
         self.joints = self.manifest["joint_names"]
@@ -39,6 +42,9 @@ class Trace:
 
     def at_time(self, seconds: float) -> int:
         return max(0, int(np.searchsorted(self.seconds, seconds, side="right")) - 1)
+
+    def at_tick(self, nanoseconds: int) -> int:
+        return max(0, int(np.searchsorted(self.tick_ns, nanoseconds, side="right")) - 1)
 
     def frame(self, index: int) -> dict:
         chunk = int(np.searchsorted(self.ends, index, side="right"))

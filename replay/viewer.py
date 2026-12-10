@@ -8,7 +8,7 @@ import yourdfpy
 from scipy.spatial.transform import Rotation
 from viser.extras import ViserUrdf
 
-from replay.depth_rays import DepthRays
+from replay.depth_cloud import DepthCloud
 from replay.telemetry import Measurements, joint_limit_hits, joint_limits
 from replay.trace import Trace, robot_asset
 
@@ -56,40 +56,36 @@ def _value(value, suffix, digits=2):
     return f"{value:.{digits}f}{suffix}" if np.isfinite(value) else "—"
 
 
-class _RayScene:
-    def __init__(self, scene, robot, model):
-        self.robot = robot
-        self.model = model
-        path = "/g1/depth_camera"
-        self.mount = scene.add_frame(path, show_axes=False)
-        self.frustum = scene.add_line_segments(f"{path}/frustum", model.frustum(model.fallback), (52, 78, 103),
-                                               thickness=1.2, thickness_units="screen")
-        self.rays = scene.add_line_segments(f"{path}/rays", np.zeros((1, 2, 3), np.float32), (95, 169, 173),
-                                            thickness=0.7, thickness_units="screen", visible=False)
-        self.hits = scene.add_point_cloud(f"{path}/hits", np.zeros((1, 3), np.float32), (7, 111, 118),
-                                          point_size=0.022, point_shape="circle", precision="float32", visible=False)
+class _CloudScene:
+    def __init__(self, server):
+        self.server = server
+        self.last = None
+        self.cloud = server.scene.add_point_cloud(
+            "/capture/optical", np.zeros((1, 3), np.float32), (76, 175, 202),
+            point_size=0.012, point_shape="square", point_shading="flat", visible=False,
+        )
+        self.image = server.gui.add_image(np.zeros((2, 2, 3), np.uint8), label="Camera RGB", format="jpeg", visible=False)
 
-    def show(self, frame, depth, visible):
-        self.mount.visible = visible
-        if not visible:
-            return "Hidden"
-        torso = self.robot.get_transform(self.model.parent_link)
-        self.mount.position = torso[:3, 3] + torso[:3, :3] @ self.model.offset
-        rotation = Rotation.from_matrix(torso[:3, :3] @ self.model.orientation)
-        self.mount.wxyz = np.roll(rotation.as_quat(), 1)
-        intrinsics, calibration = self.model.calibration(frame)
-        self.frustum.points = self.model.frustum(intrinsics)
-        points = self.model.hits(depth, intrinsics) if depth is not None else np.empty((0, 3))
-        self.rays.visible = self.hits.visible = bool(len(points))
-        if len(points):
-            self.hits.points = points
-            self.rays.points = np.stack((np.zeros_like(points), points), axis=1)
-        return f"{len(points)} hits within {self.model.far:g} m · {calibration}"
+    def show(self, frame, mount_at):
+        if frame is not None and frame is not self.last:
+            position, orientation = mount_at(frame.pose_index)
+            with self.server.atomic():
+                self.cloud.position = position
+                self.cloud.wxyz = np.roll(Rotation.from_matrix(orientation).as_quat(), 1)
+                self.cloud.points = frame.points
+                self.cloud.colors = frame.colors
+                self.cloud.point_size = 0.022 if frame.source == "Policy depth" else 0.012
+                if frame.image is not None:
+                    self.image.image = frame.image
+        self.last = frame
+        self.cloud.visible = frame is not None and bool(len(frame.points))
+        self.image.visible = frame is not None and frame.image is not None
+        return f"{frame.source} · {len(frame.points):,} points" if frame is not None else ""
 
 
 def serve(trace: Trace) -> None:
     data = Measurements(trace)
-    camera_model = DepthRays(trace.manifest.get("camera"))
+    camera_model = DepthCloud(trace)
     server = viser.ViserServer(host="0.0.0.0", port=8080, label="G1 rollout diagnostics")
     server.gui.configure_theme(control_layout="fixed", control_width="large", show_share_button=False)
     server.initial_camera.position = (1.25, -4.7, 2.1)
@@ -100,14 +96,14 @@ def serve(trace: Trace) -> None:
     robot = yourdfpy.URDF.load(model_path, filename_handler=partial(yourdfpy.filename_handler_magic, dir=model_path.parent))
     urdf = ViserUrdf(server, robot, root_node_name="/g1")
     joint_order = [trace.joints.index(name) for name in urdf.get_actuated_joint_names()]
-    rays = _RayScene(server.scene, robot, camera_model)
     limits_source, limits = joint_limits(trace, robot)
 
     play = server.gui.add_checkbox("Play", initial_value=False, disabled=len(trace) == 1)
     seek = server.gui.add_slider("Recorded frame", min=0, max=max(1, len(trace) - 1), step=1, initial_value=0,
                                  disabled=len(trace) == 1)
-    show_rays = server.gui.add_checkbox("Depth rays", initial_value=True)
+    show_cloud = server.gui.add_checkbox("Camera point cloud", initial_value=True)
     telemetry = server.gui.add_markdown("")
+    cloud = _CloudScene(server)
 
     seconds = trace.seconds
     with server.gui.add_folder("Execution timing"):
@@ -127,18 +123,27 @@ def serve(trace: Trace) -> None:
                                                    "+Limit": np.full(len(trace), limits[0, 2])},
                               "Joint velocity (rad/s)", dashed=("−Limit", "+Limit"), keep_empty=True)[0]
 
+    def mount_at(index):
+        pos, quat, q = trace.pose(trace.frame(index))
+        robot.update_cfg(q[joint_order])
+        torso = robot.get_transform(camera_model.parent_link)
+        rotation = Rotation.from_quat(np.roll(quat, -1)).as_matrix()
+        torso_pos = pos + rotation @ torso[:3, 3]
+        return camera_model.mount_pose(torso_pos, rotation @ torso[:3, :3])
+
     def display(index, selected, depth_visible):
         frame = trace.frame(index)
         root.position, root.wxyz, q = trace.pose(frame)
+        camera = camera_model.sample(index, frame) if depth_visible else None
+        depth = cloud.show(camera, mount_at)
         urdf.update_cfg(q[joint_order])
-        depth = rays.show(frame, trace.depth_tensor(frame), depth_visible)
         rate = _value(data.frequency["Control loop"][index], " Hz", 1)
         send = _value(data.control_delay["Tick → SDK"][index], " ms")
         pose = "Odometry position" if frame["odom_valid"] else "Fixed root position"
         telemetry.content = (
             f"**{trace.manifest['source']} · {seconds[index]:.3f} s · {frame['mode']}**  \n"
             f"Tick {frame['tick_index']} · {rate} · {send} to SDK  \n"
-            f"{pose} · Depth rays: {depth}"
+            f"{pose}" + (f" · {depth}" if depth else "")
         )
         dof = trace.joints.index(selected)
         lo, hi, speed = limits[dof]
@@ -170,7 +175,7 @@ def serve(trace: Trace) -> None:
     last = -1
     selected = None
     last_window = 0
-    last_rays = None
+    last_cloud = None
     anchor = None
     print(f"[Replay] {len(trace)} recorded frames, {seconds[-1]:.2f} s. Ready on port 8080.", flush=True)
     while True:
@@ -187,11 +192,11 @@ def serve(trace: Trace) -> None:
         else:
             anchor = None
         joint_name = joint.value
-        depth_visible = show_rays.value
-        if (index, joint_name, depth_visible) != (last, selected, last_rays):
+        depth_visible = show_cloud.value
+        if (index, joint_name, depth_visible) != (last, selected, last_cloud):
             dof = display(index, joint_name, depth_visible)
             start = min(max(0, (index // 250 - 1) * 250), max(0, len(trace) - 750))
             if start != last_window or joint_name != selected:
                 display_curves(dof, slice(start, start + 750), refresh_timing=start != last_window)
-            last, selected, last_window, last_rays = index, joint_name, start, depth_visible
+            last, selected, last_window, last_cloud = index, joint_name, start, depth_visible
         time.sleep(1 / 50)

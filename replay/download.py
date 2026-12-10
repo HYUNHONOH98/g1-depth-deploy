@@ -10,7 +10,7 @@ from zipfile import ZipFile
 import requests
 
 from replay.notion import MIB, Notion, notion_page_id
-from replay.trace import Trace
+from replay.trace import CAMERA_FILENAME, Trace
 
 
 def download_rollout(page: str, root: Path) -> Path:
@@ -68,9 +68,10 @@ def _extract_rollout(staging: Path) -> None:
         members = archive.infolist()
         names = {item.filename for item in members}
         if len(names) != len(members) or "manifest.json" not in names or any(
-            name != "manifest.json" and re.fullmatch(r"chunk_[0-9]{6,}\.npz", name) is None for name in names
+            name != "manifest.json" and re.fullmatch(r"chunk_[0-9]{6,}\.npz", name) is None
+            and CAMERA_FILENAME.fullmatch(name) is None for name in names
         ):
-            raise ValueError("Expected a rollout ZIP with manifest.json and numbered NPZ chunks")
+            raise ValueError("Expected a rollout ZIP with manifest.json, tick chunks, and optional RGB-D frames")
         for item in members:
             with archive.open(item) as source, (staging / item.filename).open("xb") as output:
                 shutil.copyfileobj(source, output, length=MIB)

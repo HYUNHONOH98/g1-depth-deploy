@@ -4,7 +4,8 @@ import numpy as np
 import torch
 from torch.nn.functional import interpolate
 
-ENCODINGS = {"16UC1": ("u2", 0.001), "32FC1": ("f4", 1.0)}
+from deploy.ros_images import raw_depth_image
+
 CAMERA_SHAPE = (60, 106)
 POLICY_SHAPE = (1, 1, 58, 87)
 DEPTH_CROP = (2, 0, 4, 4)  # top, bottom, left, right on the policy camera raster
@@ -14,15 +15,8 @@ EMPTY_THRESHOLD_M = 0.15
 
 
 def decode_image(image) -> np.ndarray:
-    """Read a ROS Image, including row padding and byte order, in meters."""
-    if image.encoding not in ENCODINGS:
-        raise ValueError(f"unsupported depth encoding {image.encoding!r}")
-    kind, meters_per_unit = ENCODINGS[image.encoding]
-    dtype = np.dtype((">" if image.is_bigendian else "<") + kind)
-    height, width, step = image.height, image.width, image.step
-    if height <= 0 or width <= 0 or step < width * dtype.itemsize or len(image.data) != height * step:
-        raise ValueError("depth image height, width, step and payload length disagree")
-    pixels = np.ndarray((height, width), dtype=dtype, buffer=memoryview(image.data), strides=(step, dtype.itemsize))
+    """Read a ROS depth image in meters."""
+    pixels, meters_per_unit = raw_depth_image(image)
     return pixels.astype(np.float32) * meters_per_unit
 
 

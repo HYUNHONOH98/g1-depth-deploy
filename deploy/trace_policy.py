@@ -13,6 +13,7 @@ from loguru import logger
 from holosoma_inference.policies.depth_distillation import DepthDistillationPolicy
 
 from deploy import receiver
+from deploy.capture_camera import record_camera
 from deploy.depth import CAMERA_SHAPE, DEPTH_CROP, FAR_M, NEAR_M
 from deploy.recording import RolloutWriter
 from deploy.receiver import DEPTH_CLOCKS
@@ -164,7 +165,8 @@ class RecordedDepthPolicy(DepthDistillationPolicy):
         self.interface.unitree_interface = _ObservedSdk(sdk, self)
         self._depth_sensor = _ObservedDepthSensor(self._depth_sensor, self)
         try:
-            super().run()
+            with record_camera(self._writer.path, os.environ.get("G1_TRACE_SOURCE", "real")):
+                super().run()
         finally:
             self._odom.close()
             self._writer.close()

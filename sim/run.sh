@@ -12,6 +12,19 @@ if [[ $headless == True ]]; then
     export EGL_PLATFORM=${EGL_PLATFORM:-surfaceless}
     viewer_args=(--viewer-dt 3600)
 fi
+color_route=()
+if [[ ${G1_TRACE_RGBD:-0} == 1 ]]; then
+    color_route=(
+        plugin.rgb:ros2-image
+        --plugin.rgb.node-name g1_rgb_egress
+        --plugin.rgb.publish-camera-info False
+        --plugin.rgb.routes.head.camera d435i_front_depth
+        --plugin.rgb.routes.head.modality rgb
+        --plugin.rgb.routes.head.format rgb8
+        --plugin.rgb.routes.head.topic "${G1_RGB_TOPIC:-/camera/camera/color/image_raw}"
+        --sensor.d435i_front_depth.data-types "['depth','rgb']"
+    )
+fi
 
 exec python -m holosoma.run_sim \
     simulator:mujoco robot:g1-29dof terrain:terrain-load-step \
@@ -30,5 +43,6 @@ exec python -m holosoma.run_sim \
     --plugin.depth.routes.head.modality depth \
     --plugin.depth.routes.head.format "${G1_DEPTH_ENCODING:-16UC1}" \
     --plugin.depth.routes.head.topic "${G1_DEPTH_TOPIC:-/camera/camera/depth/image_rect_raw}" \
+    "${color_route[@]}" \
     "${viewer_args[@]}" \
     "$@"

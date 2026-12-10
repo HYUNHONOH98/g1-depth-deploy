@@ -73,7 +73,7 @@ bash scripts/replay.sh rollouts/RUN_ID
 bash scripts/replay.sh --export rollouts/RUN_ID
 ```
 
-`--record`는 콘솔에 경로를 출력하고 `rollouts/RUN_ID`에 기록한다. 저장 경로는 `G1_ROLLOUTS_DIR`로 지정할 수 있다. `Ctrl+C`로 끝내면 마지막 청크를 저장한다. Viser는 [localhost:8080](http://127.0.0.1:8080)에서 제어 지연과 주파수, 관절 한계, G1에 붙은 3D depth ray를 같은 타임라인으로 보여준다. `--export`는 재생용 MP4와 원본 ZIP을 만든다. ZIP을 풀면 Viser에서 다시 열 수 있다.
+`--record`는 콘솔에 경로를 출력하고 `rollouts/RUN_ID`에 기록한다. 저장 경로는 `G1_ROLLOUTS_DIR`로 지정할 수 있다. `Ctrl+C`로 끝내면 마지막 청크를 저장한다. Viser는 같은 타임라인에서 제어 지연과 주파수, 관절 한계, 카메라 포인트클라우드를 보여준다. `--export`는 재생용 MP4와 원본 ZIP을 만든다. ZIP을 풀면 Viser에서 다시 열 수 있다. [Viser 열기](http://127.0.0.1:8080)
 
 | 기록 | 50 Hz 제어 틱마다 남는 값 |
 | --- | --- |
@@ -85,7 +85,15 @@ bash scripts/replay.sh --export rollouts/RUN_ID
 
 `manifest.json`에는 관절 순서와 한계, 카메라 프리셋, ONNX 이름과 SHA-256, 기록 상태가 있다. `chunk_*.npz`는 제어 틱 순서의 NumPy 배열이다. Student 관측·출력 전체가 필요할 때는 `G1_TRACE_POLICY_TENSORS=1 bash scripts/run_sim2sim.sh --record`로 추가 저장한다. 실기와 `--notion`에서도 같은 환경변수를 사용할 수 있다.
 
-Depth ray는 카메라 위치에서 정책용 depth의 유효 표본까지 이어진다. 화면에서는 일부 픽셀을 일정한 간격으로 골라 ray를 그리며, 정책 전처리에서 최대 거리(기본 3 m)로 채워진 표본은 끝점을 생략한다. ROS `CameraInfo`를 받으면 그 내참수를 쓰고, 없으면 D435i 프리셋을 사용한다. 카메라 위치와 방향은 배포 프리셋의 장착값을 기준으로 한다. ROS 메시지의 헤더 시각은 따로 기록하며, Viser의 depth 지연은 배포 PC의 단조 시계로 잰 구간을 표시한다. SDK 시간은 배포 PC가 명령을 넘긴 시각이다.
+### 촬영 영상의 RGB-D 오버레이
+
+`--record`와 `--notion`은 최대 10 Hz로 카메라 프레임을 별도 프로세스에서 기록한다. `rgbd_*.npz`에는 픽셀별 원본 depth, RGB JPEG와 ROS `CameraInfo` 내참수·왜곡 계수가 담긴다. 같은 헤더 시각·광학 프레임·해상도를 가진 RGB와 depth를 한 프레임으로 묶는다. Viser와 MP4는 depth 픽셀을 3D 점으로 역투영해 같은 픽셀의 촬영 색을 입힌다. 유효한 카메라 depth를 최대 8 m까지 표시하며, RGB가 없는 기록에는 depth 색상을 쓴다.
+
+- 로컬 MuJoCo는 기록을 켜면 같은 카메라에서 RGB와 depth를 함께 발행한다. 두 PC로 sim2sim을 할 때는 MuJoCo 컨테이너에 `-e G1_TRACE_RGBD=1`도 추가한다.
+- 실기는 Jetson에서 `G1_TRACE_RGBD=1 bash scripts/run_jetson_camera.sh`로 시작한다. 이때 기본 `depth/image_rect_raw`는 정책에 들어가고, `aligned_depth_to_color/image_raw`와 `color/image_raw`는 포인트클라우드 기록에 들어간다. 커스텀 토픽은 `G1_RGBD_DEPTH_TOPIC`과 `G1_RGB_TOPIC`으로 지정한다. [RealSense ROS 2 설정](https://github.com/realsenseai/realsense-ros#usage)
+- 카메라 위치는 정책의 장착 프리셋과 수신 시점에 가까운 기록 자세를 사용한다. 실기에서 시야 정합이 중요하면 실제 카메라 장착 보정과 odometry를 확인한다. `G1_RGBD_RECORD_HZ`로 영상 기록률을 지정하고, `G1_TRACE_RGBD=0`으로 카메라 프레임 기록을 끈다.
+
+ROS 메시지의 헤더 시각은 따로 기록하며, Viser의 depth 지연은 배포 PC의 단조 시계로 잰 구간을 표시한다. SDK 시간은 배포 PC가 명령을 넘긴 시각이다.
 
 제어 루프는 SDK에 모터 명령을 넘긴 뒤 미리 할당한 공유 메모리 슬롯에 값을 복사한다. 낮은 CPU 우선순위의 별도 프로세스가 기록을 압축하고 디스크에 저장한다. 버퍼가 가득 찼거나 명령을 보낼 때 제어 주기의 95%가 이미 지났으면 해당 틱의 저장을 건너뛴다. 전체 누락은 `dropped_ticks`, 시간 여유가 부족해 건너뛴 틱은 `deadline_dropped_ticks`에 남는다. MP4 렌더링과 Notion 전송은 배포 프로세스 종료 후 실행한다.
 
@@ -101,7 +109,7 @@ bash scripts/run_real.sh enp3s0 --notion
 bash scripts/replay.sh --notion rollouts/RUN_ID  # 이전 기록 업로드 또는 재시도
 ```
 
-`--notion`은 배포 종료 후 MP4를 렌더링하고 `Experiment logs` 아래 `G1 Rollouts` 데이터베이스에 실행 한 건을 등록한다. 실행 페이지의 표에서 구간별 지연 P50/P95와 실행 주파수, 관절별 측정 위치 범위·최대 속도와 URDF 한계 초과 횟수를 확인할 수 있다. 영상에는 Viser와 같은 depth ray, 실행 주파수, 구간별 지연과 현재 틱의 관절 한계 초과 개수가 표시된다. 원본 ZIP으로 내려받으면 Viser에서 50 Hz 타임라인과 전체 관절 데이터를 탐색할 수 있다.
+`--notion`은 배포 종료 후 MP4를 렌더링하고 `Experiment logs` 아래 `G1 Rollouts` 데이터베이스에 실행 한 건을 등록한다. 실행 페이지의 표에서 구간별 지연 P50/P95와 실행 주파수, 관절별 측정 위치 범위·최대 속도와 URDF 한계 초과 횟수를 확인할 수 있다. 영상에는 Viser와 같은 카메라 포인트클라우드와 재생 시점의 지표가 표시된다. 원본 ZIP에 카메라 프레임과 50 Hz 제어 기록이 함께 들어가며, 내려받아 Viser에서 탐색할 수 있다.
 
 매니페스트의 실행 환경으로 `Real deploy` 또는 `Sim2Sim (MuJoCo)`를 지정한다. 제목 날짜는 서울 시간 09:00 경계로 정하며, 재시도할 때는 `Run ID`로 기존 행을 찾아 사용한다.
 

@@ -5,12 +5,12 @@ from zipfile import ZIP_STORED, ZipFile
 
 import numpy as np
 
-from replay.depth_rays import DepthRays
+from replay.depth_cloud import DepthCloud
 from replay.telemetry import Measurements, joint_limit_hits, joint_limits
 from replay.trace import Trace, robot_asset
 
 
-VIDEO_RENDER_VERSION = "2"
+VIDEO_RENDER_VERSION = "3"
 
 
 def build_artifacts(trace: Trace, diagnostics=None) -> tuple[Path, Path]:
@@ -22,7 +22,7 @@ def build_artifacts(trace: Trace, diagnostics=None) -> tuple[Path, Path]:
     if not archive.exists():
         partial = archive.with_suffix(".zip.part")
         with ZipFile(partial, "w", compression=ZIP_STORED) as bundle:
-            for file in [trace.path / "manifest.json", *trace.chunks]:
+            for file in [trace.path / "manifest.json", *trace.chunks, *trace.camera_frames]:
                 bundle.write(file, file.name)
         partial.replace(archive)
     if not video.is_file() or not version.is_file() or version.read_text().strip() != VIDEO_RENDER_VERSION:
@@ -43,7 +43,8 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
                             rgba=(0.24, 0.27, 0.31, 1))
     model = spec.compile()
     data = mujoco.MjData(model)
-    rays = DepthRays(trace.manifest.get("camera"))
+    camera_data = mujoco.MjData(model)
+    depth_cloud = DepthCloud(trace)
     _, limits = joint_limits(trace)
     root = int(model.joint("floating_base_joint").qposadr[0])
     addresses = [int(model.joint(name).qposadr[0]) for name in trace.joints]
@@ -70,6 +71,8 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
     print(f"[Replay] Rendering {trace.seconds[-1]:.2f} s to {output.name}", flush=True)
     with mujoco.Renderer(model, height=height, width=robot_width) as renderer:
         with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+            last = None
+            world = None
             try:
                 for n in range(int(np.ceil(trace.seconds[-1] * fps)) + 1):
                     index = trace.at_time(n / fps)
@@ -81,15 +84,36 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
                     mujoco.mj_forward(model, data)
                     camera.lookat[:] = (position[0] + 0.9, position[1], max(position[2] - 0.1, 0.5))
                     renderer.update_scene(data, camera=camera)
-                    hit_count, calibration = _draw_rays(
-                        mujoco, renderer.scene, data.body(rays.parent_link), rays, frame, trace.depth_tensor(frame)
-                    )
+                    scene_rgb = renderer.render()
+                    captured = depth_cloud.sample(index, frame)
+                    if captured is not None and len(captured.points):
+                        if captured is not last:
+                            camera_frame = trace.frame(captured.pose_index)
+                            camera_pos, camera_quat, camera_q = trace.pose(camera_frame)
+                            camera_data.qpos[root : root + 3] = camera_pos
+                            camera_data.qpos[root + 3 : root + 7] = camera_quat
+                            camera_data.qpos[addresses] = camera_q
+                            mujoco.mj_forward(model, camera_data)
+                            torso = camera_data.body(depth_cloud.parent_link)
+                            origin, rotation = depth_cloud.mount_pose(torso.xpos, torso.xmat.reshape(3, 3))
+                            world = captured.points @ rotation.T + origin
+                        renderer.enable_depth_rendering()
+                        scene_depth = renderer.render()
+                        renderer.disable_depth_rendering()
+                        view = mujoco.mjv_averageCamera(*renderer.scene.camera)
+                        _overlay(scene_rgb, scene_depth, view, world, captured.colors)
+                    last = captured
                     image = Image.new("RGB", (width, height), panel)
-                    image.paste(Image.fromarray(renderer.render()), (0, 0))
+                    image.paste(Image.fromarray(scene_rgb), (0, 0))
                     draw = ImageDraw.Draw(image)
                     label = "MuJoCo" if trace.manifest["source"] == "sim" else "Real"
-                    draw.text((18, 18), f"Depth rays  |  {hit_count} hits below {rays.far:g} m  |  {calibration}",
-                              fill="white", font=small_font, stroke_width=2, stroke_fill=panel)
+                    if captured is not None:
+                        draw.text((18, 18), f"{captured.source}  |  {len(captured.points):,} points",
+                                  fill="white", font=small_font, stroke_width=2, stroke_fill=panel)
+                        if captured.image is not None:
+                            preview = Image.fromarray(captured.image)
+                            preview.thumbnail((220, 135))
+                            image.paste(preview, (18, height - preview.height - 18))
                     left, right = robot_width + 20, width - 20
                     draw.text((left, 18), f"{label}  |  {trace.seconds[index]:.2f} s  |  {frame['mode']}",
                               fill="white", font=text_font)
@@ -119,28 +143,31 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
     partial.replace(output)
 
 
-def _draw_rays(mujoco, scene, torso, camera, frame, depth):
-    intrinsics, calibration = camera.calibration(frame)
-    segments = camera.frustum(intrinsics)
-    border_count = len(segments)
-    hits = camera.hits(depth, intrinsics) if depth is not None else np.empty((0, 3))
-    segments = np.concatenate((segments, np.stack((np.zeros_like(hits), hits), axis=1)))
-    torso_rotation = torso.xmat.reshape(3, 3)
-    origin = torso.xpos + torso_rotation @ camera.offset
-    world = segments @ (torso_rotation @ camera.orientation).T + origin
-    for i, (start, end) in enumerate(world):
-        if scene.ngeom == scene.maxgeom:
-            break
-        geom = scene.geoms[scene.ngeom]
-        color = (0.23, 0.42, 0.55, 0.85) if i < border_count else (0.3, 0.78, 0.78, 0.65)
-        mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_LINE, np.zeros(3), np.zeros(3), np.eye(3).ravel(),
-                           np.asarray(color, dtype=np.float32))
-        mujoco.mjv_connector(geom, mujoco.mjtGeom.mjGEOM_LINE, 1.0, start, end)
-        scene.ngeom += 1
-    for point in world[border_count:, 1]:
-        if scene.ngeom == scene.maxgeom:
-            break
-        mujoco.mjv_initGeom(scene.geoms[scene.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE,
-                            np.full(3, 0.011), point, np.eye(3).ravel(), np.array([0.16, 0.77, 0.78, 1.], np.float32))
-        scene.ngeom += 1
-    return len(hits), calibration
+def _overlay(rgb, scene_depth, view, points, colors):
+    """Render colored camera samples into the virtual view with a depth test."""
+    height, width = scene_depth.shape
+    relative = points - view.pos
+    z = relative @ view.forward
+    visible = (z > view.frustum_near) & (z < view.frustum_far)
+    relative, z, colors = relative[visible], z[visible], colors[visible]
+    right = np.cross(view.forward, view.up)
+    scale = height / (view.frustum_top - view.frustum_bottom)
+    x = width / 2 + ((relative @ right) * view.frustum_near / z - view.frustum_center) * scale
+    y = (view.frustum_top - (relative @ view.up) * view.frustum_near / z) * scale
+    col = np.floor(x).astype(np.intp)
+    row = np.floor(y).astype(np.intp)
+
+    # Small point sprites cover gaps between projected pixels in the oblique view.
+    offsets = np.array([[0, 0], [0, -1], [0, 1], [-1, 0], [1, 0]])
+    cols = (col[:, None] + offsets[:, 0]).ravel()
+    rows = (row[:, None] + offsets[:, 1]).ravel()
+    samples = np.repeat(np.arange(len(z)), len(offsets))
+    inside = (cols >= 0) & (cols < width) & (rows >= 0) & (rows < height)
+    cols, rows, samples = cols[inside], rows[inside], samples[inside]
+    visible = z[samples] <= scene_depth[rows, cols] + 0.025
+    cols, rows, samples = cols[visible], rows[visible], samples[visible]
+    pixels = rows * width + cols
+    order = np.lexsort((z[samples], pixels))
+    _, first = np.unique(pixels[order], return_index=True)
+    closest = order[first]
+    rgb[rows[closest], cols[closest]] = colors[samples[closest]]

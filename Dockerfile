@@ -51,6 +51,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install 'numpy<2' 'viser[urdf]==1.1.1' 'imageio-ffmpeg==0.6.0' 'plotly==7.2.0'
 
 FROM deploy-builder AS deploy-package
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install 'Pillow==12.3.0'
 WORKDIR /build/deploy-package
 COPY pyproject.toml .
 COPY deploy ./deploy
