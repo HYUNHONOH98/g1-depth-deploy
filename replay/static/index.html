@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>G1 rollout diagnostics</title>
+    <link rel="stylesheet" href="/joints.css">
+    <script src="/joints.js" defer></script>
+  </head>
+  <body>
+    <main id="replay">
+      <iframe src="/scene" title="Viser 3D replay and execution timing"></iframe>
+      <section class="joint-panel" aria-labelledby="joint-title">
+        <header class="joint-toolbar">
+          <div class="toolbar-row">
+            <div class="joint-heading">
+              <h1 id="joint-title">Joint limits</h1>
+              <span id="joint-count"></span>
+            </div>
+            <button id="expand" type="button" aria-pressed="false">Expand charts</button>
+          </div>
+          <div class="toolbar-row chart-controls">
+            <div class="legend" aria-label="Chart legend">
+              <span class="measured">Measured</span>
+              <span class="target">SDK target</span>
+              <span class="limit">URDF limits</span>
+            </div>
+            <label class="scrubber" for="frame">
+              <span>Frame</span>
+              <input type="range" id="frame" min="0" max="0" value="0" disabled>
+              <output id="playhead" for="frame">—</output>
+            </label>
+          </div>
+          <div class="toolbar-row context">
+            <span id="limit-source"></span>
+            <span id="time-range" role="status">Loading joint trajectories…</span>
+          </div>
+        </header>
+        <div id="joint-grid" class="joint-grid"></div>
+      </section>
+    </main>
+    <template id="joint-template">
+      <article class="joint">
+        <div class="joint-name">
+          <h2></h2>
+          <span class="exceeded" hidden></span>
+        </div>
+        <div class="joint-plot position">
+          <div class="plot-label"><span>Position (rad)</span><span class="value"></span></div>
+          <div class="chart"><canvas role="img"></canvas><span class="cursor" aria-hidden="true"></span></div>
+        </div>
+        <div class="joint-plot velocity">
+          <div class="plot-label"><span>Velocity (rad/s)</span><span class="value"></span></div>
+          <div class="chart"><canvas role="img"></canvas><span class="cursor" aria-hidden="true"></span></div>
+        </div>
+      </article>
+    </template>
+  </body>
+</html>

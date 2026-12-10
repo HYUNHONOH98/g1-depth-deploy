@@ -3,12 +3,20 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from replay.dashboard import WINDOW_TICKS, _finite_lists, window_start
 from replay.depth_cloud import DepthCloud, _camera_points
 from replay.export import _overlay
 from replay.telemetry import _elapsed_ms, _hertz
 
 
 class TestDiagnostics(unittest.TestCase):
+    def test_joint_dashboard_window_keeps_playhead_and_missing_limits(self):
+        self.assertEqual(window_start(0, 128), 0)
+        self.assertEqual(window_start(520, 1400), 250)
+        last_start = window_start(1399, 1400)
+        self.assertEqual(last_start + WINDOW_TICKS, 1400)
+        self.assertEqual(_finite_lists(np.array([[-0.3, np.nan, np.inf]])), [[-0.3, None, None]])
+
     def test_cropped_depth_projects_to_optical_rays_and_far_clip_has_no_hit(self):
         camera = DepthCloud(SimpleNamespace(camera_frames=[], manifest={"camera": {
             "parent_link": "torso_link", "offset_m": [0, 0, 0], "rpy_deg": [0, 0, 0],

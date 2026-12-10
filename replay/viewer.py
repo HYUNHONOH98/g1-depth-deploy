@@ -1,3 +1,4 @@
+import asyncio
 import time
 from functools import partial
 
@@ -8,24 +9,23 @@ import yourdfpy
 from scipy.spatial.transform import Rotation
 from viser.extras import ViserUrdf
 
+from replay.dashboard import WINDOW_TICKS, JointDashboard, window_start
 from replay.depth_cloud import DepthCloud
-from replay.telemetry import Measurements, joint_limit_hits, joint_limits
+from replay.telemetry import Measurements, joint_limits
 from replay.trace import Trace, robot_asset
 
 COLORS = ("#276cbb", "#008575", "#c66d0a", "#8351ae", "#ac4a4a", "#546979")
-LIMIT_COLOR = "#bb4545"
 
 
-def _plot(gui, seconds, values, title, dashed=(), keep_empty=False):
+def _plot(gui, seconds, values, title):
     # Keep missing values in recorded columns, and omit entirely unavailable curves from the plot.
-    items = [(label, column) for label, column in values.items() if keep_empty or np.isfinite(column).any()]
+    items = [(label, column) for label, column in values.items() if np.isfinite(column).any()]
     if not items:
         gui.add_markdown(f"**{title}** · No samples in this rollout.")
         return None, (seconds,)
     figure = go.Figure()
     for index, (label, _) in enumerate(items):
-        line = dict(color=LIMIT_COLOR, dash="dash") if label in dashed else dict(color=COLORS[index % len(COLORS)])
-        figure.add_scatter(name=label, mode="lines", connectgaps=False, line=line)
+        figure.add_scatter(name=label, mode="lines", connectgaps=False, line=dict(color=COLORS[index % len(COLORS)]))
     figure.update_layout(
         template="plotly_white", title=dict(text=title, x=0.04, font=dict(size=13)),
         margin=dict(l=50, r=16, t=30, b=37), font=dict(size=10),
@@ -33,7 +33,7 @@ def _plot(gui, seconds, values, title, dashed=(), keep_empty=False):
         hovermode="x unified",
     )
     data = (seconds, *(column for _, column in items))
-    _set_data(figure, *(column[:750] for column in data))
+    _set_data(figure, *(column[:WINDOW_TICKS] for column in data))
     handle = gui.add_plotly(figure, aspect=0.62, config=dict(displayModeBar=False))
     return handle, data
 
@@ -84,9 +84,16 @@ class _CloudScene:
 
 
 def serve(trace: Trace) -> None:
+    server = viser.ViserServer(host="127.0.0.1", port=0, label="G1 rollout diagnostics")
+    try:
+        asyncio.run(_serve(trace, server))
+    finally:
+        server.stop()
+
+
+async def _serve(trace, server):
     data = Measurements(trace)
     camera_model = DepthCloud(trace)
-    server = viser.ViserServer(host="0.0.0.0", port=8080, label="G1 rollout diagnostics")
     server.gui.configure_theme(control_layout="fixed", control_width="large", show_share_button=False)
     server.initial_camera.position = (1.25, -4.7, 2.1)
     server.initial_camera.look_at = (1.1, 0.0, 0.8)
@@ -112,16 +119,7 @@ def serve(trace: Trace) -> None:
     with server.gui.add_folder("Depth and inference delay", expand_by_default=False):
         plots.extend([_plot(server.gui, seconds, data.depth_delay, "Depth path (ms)"),
                       _plot(server.gui, seconds, data.inference_delay, "Inference detail (ms)")])
-    with server.gui.add_folder("Joint limits"):
-        joint = server.gui.add_dropdown("Joint", tuple(trace.joints), initial_value=trace.joints[0])
-        joint_state = server.gui.add_markdown("")
-        position_plot = _plot(server.gui, seconds, {"Measured": data.q[:, 0], "SDK target": data.target[:, 0],
-                                                   "Lower": np.full(len(trace), limits[0, 0]),
-                                                   "Upper": np.full(len(trace), limits[0, 1])},
-                              "Joint position (rad)", dashed=("Lower", "Upper"), keep_empty=True)[0]
-        velocity_plot = _plot(server.gui, seconds, {"Measured": data.dq[:, 0], "−Limit": np.full(len(trace), -limits[0, 2]),
-                                                   "+Limit": np.full(len(trace), limits[0, 2])},
-                              "Joint velocity (rad/s)", dashed=("−Limit", "+Limit"), keep_empty=True)[0]
+    dashboard = JointDashboard(trace, data, limits, limits_source, server.get_port(), seek, play)
 
     def mount_at(index):
         pos, quat, q = trace.pose(trace.frame(index))
@@ -131,7 +129,7 @@ def serve(trace: Trace) -> None:
         torso_pos = pos + rotation @ torso[:3, 3]
         return camera_model.mount_pose(torso_pos, rotation @ torso[:3, :3])
 
-    def display(index, selected, depth_visible):
+    def display(index, depth_visible):
         frame = trace.frame(index)
         root.position, root.wxyz, q = trace.pose(frame)
         camera = camera_model.sample(index, frame) if depth_visible else None
@@ -145,58 +143,34 @@ def serve(trace: Trace) -> None:
             f"Tick {frame['tick_index']} · {rate} · {send} to SDK  \n"
             f"{pose}" + (f" · {depth}" if depth else "")
         )
-        dof = trace.joints.index(selected)
-        lo, hi, speed = limits[dof]
-        q, dq = data.q[index, dof], data.dq[index, dof]
-        hits = joint_limit_hits(q, dq, limits[dof])
-        alerts = [name for name, exceeded in zip(("position", "velocity"), hits, strict=True) if exceeded]
-        flag = f"  \n**Limit exceeded: {', '.join(alerts)}**" if alerts else ""
-        joint_state.content = (
-            f"q {_value(q, ' rad', 3)} · target {_value(data.target[index, dof], ' rad', 3)}  \n"
-            f"Position limits [{_value(lo, '', 2)}, {_value(hi, '', 2)}] rad  \n"
-            f"dq {_value(dq, ' rad/s', 3)} · limit ±{_value(speed, ' rad/s', 2)}  \n"
-            f"_{limits_source}_{flag}"
-        )
-        return dof
-
-    def display_curves(dof, window, refresh_timing):
-        if refresh_timing:
-            for plot, series in plots:
-                if plot is not None:
-                    _update_plot(plot, *(column[window] for column in series))
-        x = seconds[window]
-        lo, hi, speed = limits[dof]
-        if position_plot is not None:
-            _update_plot(position_plot, x, data.q[window, dof], data.target[window, dof],
-                         np.full_like(x, lo), np.full_like(x, hi))
-        if velocity_plot is not None:
-            _update_plot(velocity_plot, x, data.dq[window, dof], np.full_like(x, -speed), np.full_like(x, speed))
 
     last = -1
-    selected = None
     last_window = 0
     last_cloud = None
     anchor = None
-    print(f"[Replay] {len(trace)} recorded frames, {seconds[-1]:.2f} s. Ready on port 8080.", flush=True)
-    while True:
-        index = int(seek.value)
-        if play.value:
-            if anchor is None or index != last:
+    async with dashboard.listen():
+        print(f"[Replay] {len(trace)} recorded frames, {seconds[-1]:.2f} s. Ready on port 8080.", flush=True)
+        while True:
+            index = int(seek.value)
+            if play.value:
+                if anchor is None or index != last:
+                    if index == len(trace) - 1:
+                        index = 0
+                    anchor = time.monotonic() - seconds[index]
+                index = trace.at_time(time.monotonic() - anchor)
+                seek.value = index
                 if index == len(trace) - 1:
-                    index = 0
-                anchor = time.monotonic() - seconds[index]
-            index = trace.at_time(time.monotonic() - anchor)
-            seek.value = index
-            if index == len(trace) - 1:
-                play.value = False
-        else:
-            anchor = None
-        joint_name = joint.value
-        depth_visible = show_cloud.value
-        if (index, joint_name, depth_visible) != (last, selected, last_cloud):
-            dof = display(index, joint_name, depth_visible)
-            start = min(max(0, (index // 250 - 1) * 250), max(0, len(trace) - 750))
-            if start != last_window or joint_name != selected:
-                display_curves(dof, slice(start, start + 750), refresh_timing=start != last_window)
-            last, selected, last_window, last_cloud = index, joint_name, start, depth_visible
-        time.sleep(1 / 50)
+                    play.value = False
+            else:
+                anchor = None
+            depth_visible = show_cloud.value
+            if (index, depth_visible) != (last, last_cloud):
+                display(index, depth_visible)
+                start = window_start(index, len(trace))
+                if start != last_window:
+                    window = slice(start, start + WINDOW_TICKS)
+                    for plot, series in plots:
+                        if plot is not None:
+                            _update_plot(plot, *(column[window] for column in series))
+                last, last_window, last_cloud = index, start, depth_visible
+            await asyncio.sleep(1 / 50)
