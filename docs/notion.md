@@ -2,6 +2,8 @@
 
 Notion의 실험 로그 페이지 안에 있는 `G1 Rollouts` 데이터베이스에 실행마다 한 행을 만든다. 각 행에서 지연·실행 주파수·관절 한계 비교표, 카메라 오버레이 영상 `replay.mp4`, 제어 및 카메라 기록 `rollout.zip`을 확인하고 내려받을 수 있다.
 
+업로드할 때 각 실행 페이지에 `Viser에서 재생` 섹션이 추가된다. 현재 페이지 링크로 내려받는 명령, 해당 롤아웃을 여는 명령, 로컬 Viser 주소가 포함된다.
+
 ## 1. 새 연결 만들기
 
 1. [Notion Developer portal](https://app.notion.com/developers/connections)을 열고 실험 로그가 있는 워크스페이스를 선택한다.

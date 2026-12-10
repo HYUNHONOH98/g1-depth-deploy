@@ -1,6 +1,7 @@
 """Read and write rollout attachments with the Notion API."""
 
 import os
+import shlex
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -140,8 +141,9 @@ class Notion:
         return upload_id
 
 
-def publish(trace: Trace) -> str:
-    api = Notion.from_environment()
+def publish(trace: Trace, *, api: Notion | None = None) -> str:
+    if api is None:
+        api = Notion.from_environment()
     page_id = os.environ.get("G1_NOTION_PAGE_ID")
     if not page_id:
         raise ValueError("Set G1_NOTION_PAGE_ID to the Experiment logs page ID")
@@ -169,6 +171,7 @@ def publish(trace: Trace) -> str:
         *summary,
         _attachment("video", video_id),
         _attachment("file", archive_id),
+        *_replay_instructions(run_id),
         *tables,
     ]
     page = api.request("POST", "pages", json={
@@ -183,6 +186,23 @@ def publish(trace: Trace) -> str:
     })
     api.rollout_attachments(page["id"])
     return page["url"]
+
+
+def _replay_instructions(run_id: str) -> list:
+    directory = shlex.quote(f"./rollouts/notion/{run_id}")
+    commands = (
+        "read -r -p '이 Notion 롤아웃의 페이지 링크: ' ROLLOUT_PAGE\n"
+        "bash scripts/replay.sh --download \"$ROLLOUT_PAGE\" ./rollouts/notion\n"
+        f"bash scripts/replay.sh {directory}"
+    )
+    return [
+        _text_block("heading_3", "Viser에서 재생"),
+        _text_block("paragraph", "저장소 루트에서 실행합니다. 처음 내려받을 때는 .notion.env에 "
+                    "이 기록을 읽을 수 있는 NOTION_TOKEN을 설정합니다."),
+        {"type": "code", "code": {"language": "bash", "rich_text": _text(commands)}},
+        _text_block("paragraph", "브라우저에서 http://127.0.0.1:8080을 열고 Play를 누릅니다. "
+                    "아래 Joint limits에서 관절 위치·속도와 한계선을 확인할 수 있습니다."),
+    ]
 
 
 def _report(trace: Trace, diagnostics: Measurements) -> tuple[list, list]:
