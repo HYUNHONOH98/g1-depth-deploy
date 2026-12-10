@@ -1,10 +1,12 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
 
 from replay.dashboard import WINDOW_TICKS, _finite_lists, window_start
-from replay.depth_cloud import DepthCloud, _camera_points
+from replay.depth_cloud import DepthCloud, _camera_points, camera_streams
 from replay.export import _overlay
 from replay.telemetry import _elapsed_ms, _hertz
 
@@ -39,6 +41,30 @@ class TestDiagnostics(unittest.TestCase):
         points, colors = _camera_points(depth, rgb, k, np.zeros(5), "plumb_bob")
         np.testing.assert_allclose(points, [[-1., 0., 2.], [0., 1., 4.], [0.5, 0.25, 1.]])
         np.testing.assert_array_equal(colors, rgb[[0, 1, 1], [0, 1, 2]])
+
+    def test_named_cameras_keep_independent_depth_frames_and_mount_poses(self):
+        camera = {"parent_link": "torso_link", "offset_m": [0, 0, 0], "rpy_deg": [0, 0, 0],
+                  "raster_hw": [1, 1], "crop_tblr": [0, 0, 0, 0], "fov_deg": [90, 90],
+                  "near_m": 0.1, "far_m": 2.5}
+        with TemporaryDirectory() as directory:
+            paths = []
+            for name, depth in (("upper", 2.0), ("lower", 1.0)):
+                path = Path(directory) / f"rgbd_{1:019d}_{name}.npz"
+                np.savez(path, depth=[[depth]], depth_scale=1., rgb_jpeg=np.empty(0, np.uint8),
+                         intrinsics=np.eye(3), distortion=np.zeros(5), distortion_model="plumb_bob")
+                paths.append(path)
+            trace = SimpleNamespace(camera_frames=sorted(paths), at_tick=lambda stamp: 0, manifest={"cameras": {
+                "upper": dict(camera, rpy_deg=[0, -60, 0], offset_m=[0, 0, .06]),
+                "lower": dict(camera, rpy_deg=[0, 20, 0]),
+            }})
+            upper, lower = camera_streams(trace)
+            frame = {"tick_ns": 1}
+            np.testing.assert_allclose(upper.sample(0, frame).points, [[0., 0., 2.]])
+            np.testing.assert_allclose(lower.sample(0, frame).points, [[0., 0., 1.]])
+            up_origin, up_rotation = upper.mount_pose(np.zeros(3), np.eye(3))
+            low_origin, low_rotation = lower.mount_pose(np.zeros(3), np.eye(3))
+            self.assertGreater((up_origin + up_rotation @ np.array([0., 0., 2.]))[2], 0.)
+            self.assertLess((low_origin + low_rotation @ np.array([0., 0., 1.]))[2], 0.)
 
     def test_overlay_keeps_the_nearest_color_and_respects_robot_occlusion(self):
         view = SimpleNamespace(pos=np.zeros(3), forward=np.array([0., 0., 1.]), up=np.array([0., -1., 0.]),

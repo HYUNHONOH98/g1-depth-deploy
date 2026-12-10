@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation
 from viser.extras import ViserUrdf
 
 from replay.dashboard import WINDOW_TICKS, JointDashboard, window_start
-from replay.depth_cloud import DepthCloud
+from replay.depth_cloud import camera_streams
 from replay.telemetry import Measurements, joint_limits
 from replay.trace import Trace, robot_asset
 
@@ -57,18 +57,21 @@ def _value(value, suffix, digits=2):
 
 
 class _CloudScene:
-    def __init__(self, server):
+    def __init__(self, server, camera):
         self.server = server
+        self.camera = camera
         self.last = None
+        path = camera.name or "optical"
+        label = f"{camera.name.title()} RGB" if camera.name else "Camera RGB"
         self.cloud = server.scene.add_point_cloud(
-            "/capture/optical", np.zeros((1, 3), np.float32), (76, 175, 202),
+            f"/capture/{path}", np.zeros((1, 3), np.float32), (76, 175, 202),
             point_size=0.012, point_shape="square", point_shading="flat", visible=False,
         )
-        self.image = server.gui.add_image(np.zeros((2, 2, 3), np.uint8), label="Camera RGB", format="jpeg", visible=False)
+        self.image = server.gui.add_image(np.zeros((2, 2, 3), np.uint8), label=label, format="jpeg", visible=False)
 
     def show(self, frame, mount_at):
         if frame is not None and frame is not self.last:
-            position, orientation = mount_at(frame.pose_index)
+            position, orientation = mount_at(self.camera, frame.pose_index)
             with self.server.atomic():
                 self.cloud.position = position
                 self.cloud.wxyz = np.roll(Rotation.from_matrix(orientation).as_quat(), 1)
@@ -80,7 +83,10 @@ class _CloudScene:
         self.last = frame
         self.cloud.visible = frame is not None and bool(len(frame.points))
         self.image.visible = frame is not None and frame.image is not None
-        return f"{frame.source} · {len(frame.points):,} points" if frame is not None else ""
+        if frame is None:
+            return ""
+        label = self.camera.name.title() if self.camera.name else frame.source
+        return f"{label} · {len(frame.points):,} points"
 
 
 def serve(trace: Trace) -> None:
@@ -93,7 +99,6 @@ def serve(trace: Trace) -> None:
 
 async def _serve(trace, server):
     data = Measurements(trace)
-    camera_model = DepthCloud(trace)
     server.gui.configure_theme(control_layout="fixed", control_width="large", show_share_button=False)
     server.initial_camera.position = (1.25, -4.7, 2.1)
     server.initial_camera.look_at = (1.1, 0.0, 0.8)
@@ -110,7 +115,7 @@ async def _serve(trace, server):
                                  disabled=len(trace) == 1)
     show_cloud = server.gui.add_checkbox("Camera point cloud", initial_value=True)
     telemetry = server.gui.add_markdown("")
-    cloud = _CloudScene(server)
+    clouds = [_CloudScene(server, camera) for camera in camera_streams(trace)]
 
     seconds = trace.seconds
     with server.gui.add_folder("Execution timing"):
@@ -121,19 +126,20 @@ async def _serve(trace, server):
                       _plot(server.gui, seconds, data.inference_delay, "Inference detail (ms)")])
     dashboard = JointDashboard(trace, data, limits, limits_source, server.get_port(), seek, play)
 
-    def mount_at(index):
+    def mount_at(camera, index):
         pos, quat, q = trace.pose(trace.frame(index))
         robot.update_cfg(q[joint_order])
-        torso = robot.get_transform(camera_model.parent_link)
+        torso = robot.get_transform(camera.parent_link)
         rotation = Rotation.from_quat(np.roll(quat, -1)).as_matrix()
         torso_pos = pos + rotation @ torso[:3, 3]
-        return camera_model.mount_pose(torso_pos, rotation @ torso[:3, :3])
+        return camera.mount_pose(torso_pos, rotation @ torso[:3, :3])
 
     def display(index, depth_visible):
         frame = trace.frame(index)
         root.position, root.wxyz, q = trace.pose(frame)
-        camera = camera_model.sample(index, frame) if depth_visible else None
-        depth = cloud.show(camera, mount_at)
+        summaries = [cloud.show(cloud.camera.sample(index, frame) if depth_visible else None, mount_at)
+                     for cloud in clouds]
+        depth = " · ".join(filter(None, summaries))
         urdf.update_cfg(q[joint_order])
         rate = _value(data.frequency["Control loop"][index], " Hz", 1)
         send = _value(data.control_delay["Tick → SDK"][index], " ms")

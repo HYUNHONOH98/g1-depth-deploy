@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from replay.trace import CAMERA_FILENAME
+
 MAX_CAMERA_DEPTH_M = 8.0
 MAX_POINTS = 120_000
 
@@ -19,10 +21,19 @@ class CloudFrame:
     source: str
 
 
+def camera_streams(trace):
+    cameras = trace.manifest.get("cameras")
+    if not cameras:
+        return [DepthCloud(trace)]
+    return [DepthCloud(trace, name=name, metadata=metadata) for name, metadata in cameras.items()]
+
+
 class DepthCloud:
-    def __init__(self, trace):
+    def __init__(self, trace, *, name=None, metadata=None):
         self.trace = trace
-        metadata = trace.manifest.get("camera")
+        self.name = name
+        if metadata is None:
+            metadata = trace.manifest.get("camera")
         if metadata is None:
             metadata, self.orientation = _legacy_camera()
         else:
@@ -34,9 +45,16 @@ class DepthCloud:
         self.crop = metadata["crop_tblr"]
         self.near = metadata["near_m"]
         self.far = metadata["far_m"]
+        self.policy_channel = metadata.get("policy_channel", -1)
         focal = 0.5 / np.tan(np.deg2rad(metadata["fov_deg"]) / 2)
-        self.fallback = np.array([*focal, 0.5, 0.5])
-        self.timestamps = np.array([int(path.stem.split("_")[1]) for path in trace.camera_frames], dtype=np.int64)
+        self.fallback = np.array(metadata.get("normalized_intrinsics", [*focal, 0.5, 0.5]))
+        self.frames, stamps = [], []
+        for path in trace.camera_frames:
+            match = CAMERA_FILENAME.fullmatch(path.name)
+            if match is not None and match["camera"] == name:
+                self.frames.append(path)
+                stamps.append(int(match["timestamp"]))
+        self.timestamps = np.array(stamps, dtype=np.int64)
         self.freshness_ns = max(350_000_000, int(2 * np.median(np.diff(self.timestamps)))) if len(self.timestamps) > 1 else 350_000_000
         self._last = -1
         self._captured = None
@@ -47,13 +65,13 @@ class DepthCloud:
         if camera_index >= 0 and tick_ns - self.timestamps[camera_index] <= self.freshness_ns:
             if camera_index != self._last:
                 pose_index = self.trace.at_tick(self.timestamps[camera_index])
-                self._captured = self._load(self.trace.camera_frames[camera_index], pose_index)
+                self._captured = self._load(self.frames[camera_index], pose_index)
                 self._last = camera_index
             return self._captured
-        depth = self.trace.depth_tensor(frame)
+        depth = self.trace.depth_tensor(frame, self.policy_channel)
         if depth is None:
             return None
-        intrinsics = np.asarray(frame.get("camera_intrinsics", (0., 0., 0., 0.)))
+        intrinsics = np.asarray(frame.get("camera_intrinsics", self.fallback)) if self.name is None else self.fallback
         if not (np.isfinite(intrinsics).all() and np.all(intrinsics[:2] > 0)):
             intrinsics = self.fallback
         points = self._policy_points(depth, intrinsics)

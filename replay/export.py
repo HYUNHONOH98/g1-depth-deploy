@@ -5,12 +5,12 @@ from zipfile import ZIP_STORED, ZipFile
 
 import numpy as np
 
-from replay.depth_cloud import DepthCloud
+from replay.depth_cloud import camera_streams
 from replay.telemetry import Measurements, joint_limit_hits, joint_limits
 from replay.trace import Trace, robot_asset
 
 
-VIDEO_RENDER_VERSION = "3"
+VIDEO_RENDER_VERSION = "4"
 
 
 def build_artifacts(trace: Trace, diagnostics=None) -> tuple[Path, Path]:
@@ -44,7 +44,7 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
     model = spec.compile()
     data = mujoco.MjData(model)
     camera_data = mujoco.MjData(model)
-    depth_cloud = DepthCloud(trace)
+    cameras = camera_streams(trace)
     _, limits = joint_limits(trace)
     root = int(model.joint("floating_base_joint").qposadr[0])
     addresses = [int(model.joint(name).qposadr[0]) for name in trace.joints]
@@ -71,8 +71,8 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
     print(f"[Replay] Rendering {trace.seconds[-1]:.2f} s to {output.name}", flush=True)
     with mujoco.Renderer(model, height=height, width=robot_width) as renderer:
         with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
-            last = None
-            world = None
+            last = [None] * len(cameras)
+            world = [None] * len(cameras)
             try:
                 for n in range(int(np.ceil(trace.seconds[-1] * fps)) + 1):
                     index = trace.at_time(n / fps)
@@ -85,35 +85,40 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
                     camera.lookat[:] = (position[0] + 0.9, position[1], max(position[2] - 0.1, 0.5))
                     renderer.update_scene(data, camera=camera)
                     scene_rgb = renderer.render()
-                    captured = depth_cloud.sample(index, frame)
-                    if captured is not None and len(captured.points):
-                        if captured is not last:
+                    captures = [camera.sample(index, frame) for camera in cameras]
+                    points, colors = [], []
+                    for i, (stream, captured) in enumerate(zip(cameras, captures, strict=True)):
+                        if captured is None or not len(captured.points):
+                            continue
+                        if captured is not last[i]:
                             camera_frame = trace.frame(captured.pose_index)
                             camera_pos, camera_quat, camera_q = trace.pose(camera_frame)
                             camera_data.qpos[root : root + 3] = camera_pos
                             camera_data.qpos[root + 3 : root + 7] = camera_quat
                             camera_data.qpos[addresses] = camera_q
                             mujoco.mj_forward(model, camera_data)
-                            torso = camera_data.body(depth_cloud.parent_link)
-                            origin, rotation = depth_cloud.mount_pose(torso.xpos, torso.xmat.reshape(3, 3))
-                            world = captured.points @ rotation.T + origin
+                            link = camera_data.body(stream.parent_link)
+                            origin, rotation = stream.mount_pose(link.xpos, link.xmat.reshape(3, 3))
+                            world[i] = captured.points @ rotation.T + origin
+                        points.append(world[i])
+                        colors.append(captured.colors)
+                    if points:
                         renderer.enable_depth_rendering()
                         scene_depth = renderer.render()
                         renderer.disable_depth_rendering()
                         view = mujoco.mjv_averageCamera(*renderer.scene.camera)
-                        _overlay(scene_rgb, scene_depth, view, world, captured.colors)
-                    last = captured
+                        _overlay(scene_rgb, scene_depth, view, np.concatenate(points), np.concatenate(colors))
+                    last = captures
                     image = Image.new("RGB", (width, height), panel)
                     image.paste(Image.fromarray(scene_rgb), (0, 0))
                     draw = ImageDraw.Draw(image)
                     label = "MuJoCo" if trace.manifest["source"] == "sim" else "Real"
-                    if captured is not None:
-                        draw.text((18, 18), f"{captured.source}  |  {len(captured.points):,} points",
+                    labels = [f"{cam.name.title() if cam.name else sample.source} · {len(sample.points):,} points"
+                              for cam, sample in zip(cameras, captures, strict=True) if sample is not None]
+                    if labels:
+                        draw.text((18, 18), "  |  ".join(labels),
                                   fill="white", font=small_font, stroke_width=2, stroke_fill=panel)
-                        if captured.image is not None:
-                            preview = Image.fromarray(captured.image)
-                            preview.thumbnail((220, 135))
-                            image.paste(preview, (18, height - preview.height - 18))
+                    _camera_previews(image, draw, cameras, captures, robot_width, small_font, panel)
                     left, right = robot_width + 20, width - 20
                     draw.text((left, 18), f"{label}  |  {trace.seconds[index]:.2f} s  |  {frame['mode']}",
                               fill="white", font=text_font)
@@ -141,6 +146,26 @@ def _render_video(trace: Trace, output: Path, diagnostics: Measurements) -> None
             if encoder.wait() != 0:
                 raise RuntimeError("ffmpeg could not encode the replay")
     partial.replace(output)
+
+
+def _camera_previews(image, draw, cameras, captures, viewport_width, font, panel):
+    from PIL import Image
+
+    visible = [(camera, sample.image) for camera, sample in zip(cameras, captures, strict=True)
+               if sample is not None and sample.image is not None]
+    if not visible:
+        return
+    width = min(220, max(1, (viewport_width - 36 - 12 * (len(visible) - 1)) // len(visible)))
+    x = 18
+    for camera, rgb in visible:
+        preview = Image.fromarray(rgb)
+        preview.thumbnail((width, 135))
+        y = image.height - preview.height - 18
+        image.paste(preview, (x, y))
+        if camera.name:
+            draw.text((x, y - 19), f"{camera.name.title()} RGB", fill="white", font=font,
+                      stroke_width=2, stroke_fill=panel)
+        x += preview.width + 12
 
 
 def _overlay(rgb, scene_depth, view, points, colors):

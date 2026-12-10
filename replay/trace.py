@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-CAMERA_FILENAME = re.compile(r"rgbd_[0-9]{19}\.npz")
+CAMERA_FILENAME = re.compile(r"rgbd_(?P<timestamp>[0-9]{19})(?:_(?P<camera>[a-z0-9-]+))?\.npz")
 
 class Trace:
     """Index timestamps once and load one chunk of tensors at a time."""
@@ -76,13 +76,16 @@ class Trace:
             return np.empty(0), np.empty(0)
         return frame["student_in_obs"].ravel(), frame[f"student_out_{self.outputs[0]}"].ravel()
 
-    def depth_tensor(self, frame) -> np.ndarray | None:
+    def depth_tensor(self, frame, channel: int = -1) -> np.ndarray | None:
         if not frame["inference_ran"]:
             return None
-        if "policy_depth" in frame:
-            return frame["policy_depth"]
         tensor = frame.get(f"backbone_in_{self.depth_input}")
-        return None if tensor is None else tensor.reshape(-1, *tensor.shape[-2:])[-1]
+        if channel == -1:
+            tensor = frame.get("policy_depth", tensor)
+        if tensor is None:
+            return None
+        images = tensor.reshape(-1, *tensor.shape[-2:])
+        return images[channel] if -len(images) <= channel < len(images) else None
 
     def depth_preview(self, frame) -> np.ndarray:
         image = self.depth_tensor(frame)
