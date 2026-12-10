@@ -53,7 +53,10 @@ def deploy() -> None:
             "--task.interface", interface,
             "--task.model-path", repr(models),
         ]
-        if recording:
+        if os.environ.get("G1_SIM_START_ID"):
+            policy_type = "depth_distillation_trace_training_start" if recording else "depth_distillation_training_start"
+            sys.argv[1:] += ["--task.policy-type", policy_type]
+        elif recording:
             sys.argv[1:] += ["--task.policy-type", "depth_distillation_trace"]
         main()
     finally:

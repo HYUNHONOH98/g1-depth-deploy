@@ -23,11 +23,14 @@ cp -n .env.example .env
 ## MuJoCo sim2sim
 
 ```bash
-bash scripts/run_sim2sim.sh
+bash scripts/run_sim2sim.sh --start gantry
+bash scripts/run_sim2sim.sh --start training --reset-state path/to/reset.json
 ```
 
 스크립트가 MuJoCo를 격리된 Docker 네트워크 네임스페이스에 띄우고, 배포 컨테이너를 그 네임스페이스에 연결한다. 기본 DDS 인터페이스는 `lo`다. MuJoCo 카메라가 ROS 2 depth를 발행하고, 배포 컨테이너의 수신기가 첫 프레임을 전처리해 `depth_img_shm`에 쓴 뒤 정책이 열린다.
 
+- `--start gantry`는 기본값이다. 아래 뷰어 조작이나 ROS 토픽으로 갠트리를 제어한다.
+- `--start training`은 가상 갠트리를 끈다. MuJoCo는 초기 상태를 유지한 채 센서값을 보내고, 정책 터미널에서 `]`를 눌러 첫 정책 명령을 보내면 `t=0`부터 물리를 진행한다. `--reset-state`로 학습에서 사용한 상태를 지정한다. 파일을 생략하면 G1 시뮬레이션 프리셋의 기본 자세를 사용한다.
 - X11 세션에서 뷰어를 쓰려면 `DISPLAY`와 `XAUTHORITY`를 설정하고 `bash scripts/run_sim2sim.sh --viewer`로 실행한다.
 - 뷰어에서 `8`로 가상 갠트리를 내려 발을 바닥에 댄다. 정책 터미널에서 `]`로 정책을 시작한 뒤 뷰어에서 `9`로 갠트리를 해제한다. 정책 터미널의 `w`로 전진 명령을 줄 수 있고, `i`는 초기 자세로 복귀하는 PHP 기본 조작이다. [PHP sim2sim 조작](https://github.com/amazon-far/php_parkour/blob/main/wbt_training/DEPLOY.md#control-the-robot)
 - Headless 모드에서는 아래처럼 시뮬레이터 안에서 갠트리 토픽을 쓸 수 있다. 길이 단위는 미터다. 첫 명령의 길이는 시뮬레이터에서 로봇을 얼마나 내릴지에 맞춘다. 정책 활성화 이후 두 번째 명령으로 해제한다.
@@ -38,6 +41,8 @@ docker compose -p g1-depth-local -f compose.yaml -f compose.sim.yaml --profile s
 docker compose -p g1-depth-local -f compose.yaml -f compose.sim.yaml --profile sim \
   exec simulator /ros_entrypoint.sh ros2 topic pub --once /gantry/enabled std_msgs/msg/Bool '{data: false}'
 ```
+
+Reset JSON의 `root_state_xyzw`는 월드 위치 `xyz` (m), 자세 `xyzw`, 월드 선속도 `xyz` (m/s), 월드 각속도 `xyz` (rad/s) 순서로 저장한다. `joint_names`에 G1 관절 29개의 이름을 한 번씩 넣고, 같은 순서로 `joint_pos` (rad)와 `joint_vel` (rad/s)을 넣는다. 이 파일은 로봇의 물리 상태를 설정한다. 정책 내부의 관측 이력과 명령은 배포 정책이 초기화한다.
 
 ## 실기 G1
 

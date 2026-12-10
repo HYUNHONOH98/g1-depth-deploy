@@ -25,11 +25,25 @@ if [[ ${G1_TRACE_RGBD:-0} == 1 ]]; then
         --sensor.d435i_front_depth.data-types "['depth','rgb']"
     )
 fi
+case ${G1_SIM_START:-gantry} in
+    gantry)
+        runner=(-m holosoma.run_sim)
+        gantry=(plugin.gantry:gantry_control)
+        ;;
+    training)
+        runner=(/app/sim/training_start.py)
+        gantry=(--simulator.config.virtual-gantry.enabled False)
+        ;;
+    *)
+        echo 'G1_SIM_START must be gantry or training' >&2
+        exit 2
+        ;;
+esac
 
-exec python -m holosoma.run_sim \
+exec python "${runner[@]}" \
     simulator:mujoco robot:g1-29dof terrain:terrain-load-step \
     sensor.d435i_front_depth:g1-d435i-front-depth \
-    plugin.depth:ros2-image plugin.gantry:gantry_control \
+    plugin.depth:ros2-image \
     --training.headless "$headless" \
     --robot.asset.xml-file g1/g1_29dof_halfspherehand.xml \
     --simulator.config.sim.fps 500 \
@@ -43,6 +57,7 @@ exec python -m holosoma.run_sim \
     --plugin.depth.routes.head.modality depth \
     --plugin.depth.routes.head.format "${G1_DEPTH_ENCODING:-16UC1}" \
     --plugin.depth.routes.head.topic "${G1_DEPTH_TOPIC:-/camera/camera/depth/image_rect_raw}" \
+    "${gantry[@]}" \
     "${color_route[@]}" \
     "${viewer_args[@]}" \
     "$@"

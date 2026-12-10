@@ -9,6 +9,8 @@ requires-python = ">=3.10"
 
 [project.entry-points."holosoma.policies.by_type"]
 depth_distillation_trace = "deploy.trace_policy:RecordedDepthPolicy"
+depth_distillation_training_start = "deploy.training_start:TrainingStartPolicy"
+depth_distillation_trace_training_start = "deploy.training_start:RecordedTrainingStartPolicy"
 
 [tool.setuptools]
 packages = ["deploy"]

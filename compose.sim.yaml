@@ -2,3 +2,11 @@ services:
   deploy:
     network_mode: service:simulator
     ipc: service:simulator
+    environment:
+      G1_SIM_START_ID: ${G1_SIM_START_ID:-}
+
+  simulator:
+    environment:
+      G1_SIM_START: ${G1_SIM_START:-gantry}
+      G1_SIM_START_ID: ${G1_SIM_START_ID:-}
+      G1_SIM_RESET_JSON: ${G1_SIM_RESET_JSON:-}
