@@ -68,6 +68,9 @@ class DepthCloud:
                 self._captured = self._load(self.frames[camera_index], pose_index)
                 self._last = camera_index
             return self._captured
+        return self.sample_policy(index, frame)
+
+    def sample_policy(self, index, frame, *, preview=False):
         depth = self.trace.depth_tensor(frame, self.policy_channel)
         if depth is None:
             return None
@@ -75,7 +78,8 @@ class DepthCloud:
         if not (np.isfinite(intrinsics).all() and np.all(intrinsics[:2] > 0)):
             intrinsics = self.fallback
         points = self._policy_points(depth, intrinsics)
-        return CloudFrame(index, points, _depth_colors(points, self.far), None, "Policy depth")
+        image = self.trace.depth_preview(frame, self.policy_channel) if preview else None
+        return CloudFrame(index, points, _depth_colors(points, self.far), image, "Policy depth")
 
     def _load(self, path, pose_index):
         from PIL import Image

@@ -15,6 +15,8 @@ from replay.telemetry import Measurements, joint_limits
 from replay.trace import Trace, robot_asset
 
 COLORS = ("#276cbb", "#008575", "#c66d0a", "#8351ae", "#ac4a4a", "#546979")
+POLICY_INPUT = "Policy input"
+CAMERA_RGBD = "Camera RGB-D"
 
 
 def _plot(gui, seconds, values, title):
@@ -62,14 +64,19 @@ class _CloudScene:
         self.camera = camera
         self.last = None
         path = camera.name or "optical"
-        label = f"{camera.name.title()} RGB" if camera.name else "Camera RGB"
+        label = camera.name.title() if camera.name else "Camera"
         self.cloud = server.scene.add_point_cloud(
             f"/capture/{path}", np.zeros((1, 3), np.float32), (76, 175, 202),
             point_size=0.012, point_shape="square", point_shading="flat", visible=False,
         )
-        self.image = server.gui.add_image(np.zeros((2, 2, 3), np.uint8), label=label, format="jpeg", visible=False)
+        self.rgb_image = server.gui.add_image(np.zeros((2, 2, 3), np.uint8), label=f"{label} RGB",
+                                             format="jpeg", visible=False)
+        self.policy_image = server.gui.add_image(np.zeros((2, 2), np.uint8), label=f"{label} policy depth",
+                                                format="png", visible=False)
 
     def show(self, frame, mount_at):
+        has_image = frame is not None and frame.image is not None
+        policy = frame is not None and frame.source == "Policy depth"
         if frame is not None and frame is not self.last:
             position, orientation = mount_at(self.camera, frame.pose_index)
             with self.server.atomic():
@@ -77,12 +84,14 @@ class _CloudScene:
                 self.cloud.wxyz = np.roll(Rotation.from_matrix(orientation).as_quat(), 1)
                 self.cloud.points = frame.points
                 self.cloud.colors = frame.colors
-                self.cloud.point_size = 0.022 if frame.source == "Policy depth" else 0.012
-                if frame.image is not None:
-                    self.image.image = frame.image
+                self.cloud.point_size = 0.022 if policy else 0.012
+                if has_image:
+                    handle = self.policy_image if policy else self.rgb_image
+                    handle.image = frame.image
         self.last = frame
         self.cloud.visible = frame is not None and bool(len(frame.points))
-        self.image.visible = frame is not None and frame.image is not None
+        self.policy_image.visible = has_image and policy
+        self.rgb_image.visible = has_image and not policy
         if frame is None:
             return ""
         label = self.camera.name.title() if self.camera.name else frame.source
@@ -114,8 +123,16 @@ async def _serve(trace, server):
     seek = server.gui.add_slider("Recorded frame", min=0, max=max(1, len(trace) - 1), step=1, initial_value=0,
                                  disabled=len(trace) == 1)
     show_cloud = server.gui.add_checkbox("Camera point cloud", initial_value=True)
+    cameras = camera_streams(trace)
+    first = trace.frame(0)
+    has_policy = "policy_depth" in first or f"backbone_in_{trace.depth_input}" in first
+    has_camera = any(camera.frames for camera in cameras)
+    default_depth = (POLICY_INPUT if has_policy and (trace.manifest.get("records_policy_tensors") or not has_camera)
+                     else CAMERA_RGBD)
+    depth_source = (server.gui.add_dropdown("Depth source", (POLICY_INPUT, CAMERA_RGBD), initial_value=default_depth)
+                    if has_policy and has_camera else None)
     telemetry = server.gui.add_markdown("")
-    clouds = [_CloudScene(server, camera) for camera in camera_streams(trace)]
+    clouds = [_CloudScene(server, camera) for camera in cameras]
 
     seconds = trace.seconds
     with server.gui.add_folder("Execution timing"):
@@ -134,11 +151,16 @@ async def _serve(trace, server):
         torso_pos = pos + rotation @ torso[:3, 3]
         return camera.mount_pose(torso_pos, rotation @ torso[:3, :3])
 
-    def display(index, depth_visible):
+    def display(index, depth_visible, policy):
         frame = trace.frame(index)
         root.position, root.wxyz, q = trace.pose(frame)
-        summaries = [cloud.show(cloud.camera.sample(index, frame) if depth_visible else None, mount_at)
-                     for cloud in clouds]
+        summaries = []
+        for cloud in clouds:
+            sample = None
+            if depth_visible:
+                sample = (cloud.camera.sample_policy(index, frame, preview=True) if policy
+                          else cloud.camera.sample(index, frame))
+            summaries.append(cloud.show(sample, mount_at))
         depth = " · ".join(filter(None, summaries))
         urdf.update_cfg(q[joint_order])
         rate = _value(data.frequency["Control loop"][index], " Hz", 1)
@@ -158,25 +180,27 @@ async def _serve(trace, server):
         print(f"[Replay] {len(trace)} recorded frames, {seconds[-1]:.2f} s. Ready on port 8080.", flush=True)
         while True:
             index = int(seek.value)
+            policy = (depth_source.value if depth_source is not None else default_depth) == POLICY_INPUT
             if play.value:
                 if anchor is None or index != last:
                     if index == len(trace) - 1:
                         index = 0
                     anchor = time.monotonic() - seconds[index]
-                index = trace.at_time(time.monotonic() - anchor)
+                due = trace.at_time(time.monotonic() - anchor)
+                index = max(index, min(due, index + 1)) if policy else due
                 seek.value = index
                 if index == len(trace) - 1:
                     play.value = False
             else:
                 anchor = None
-            depth_visible = show_cloud.value
-            if (index, depth_visible) != (last, last_cloud):
-                display(index, depth_visible)
+            depth_state = show_cloud.value, policy
+            if (index, depth_state) != (last, last_cloud):
+                display(index, *depth_state)
                 start = window_start(index, len(trace))
                 if start != last_window:
                     window = slice(start, start + WINDOW_TICKS)
                     for plot, series in plots:
                         if plot is not None:
                             _update_plot(plot, *(column[window] for column in series))
-                last, last_window, last_cloud = index, start, depth_visible
+                last, last_window, last_cloud = index, start, depth_state
             await asyncio.sleep(1 / 50)

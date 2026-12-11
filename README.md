@@ -98,6 +98,8 @@ bash scripts/replay.sh --export rollouts/RUN_ID
 
 Upper·Lower 같이 복수 카메라가 기록된 롤아웃에서는 카메라마다 내참수와 장착 자세를 적용해 포인트클라우드를 같은 좌표계에 올린다. Viser와 MP4는 카메라별 RGB 미리보기와 포인트 수를 표시한다.
 
+Viser에서 `Depth source`를 `Policy input`으로 설정하면 선택한 제어 틱에 정책이 받은 depth 텐서를 카메라별 흑백 이미지와 3D 포인트로 볼 수 있다. 이 모드에서 `Play`는 기록된 틱을 순서대로 재생한다. `Camera RGB-D`에서는 촬영 색상을 입힌 포인트클라우드를 볼 수 있다.
+
 - 로컬 MuJoCo는 기록을 켜면 같은 카메라에서 RGB와 depth를 함께 발행한다. 두 PC로 sim2sim을 할 때는 MuJoCo 컨테이너에 `-e G1_TRACE_RGBD=1`도 추가한다.
 - 실기는 Jetson에서 `G1_TRACE_RGBD=1 bash scripts/run_jetson_camera.sh`로 시작한다. 이때 기본 `depth/image_rect_raw`는 정책에 들어가고, `aligned_depth_to_color/image_raw`와 `color/image_raw`는 포인트클라우드 기록에 들어간다. 커스텀 토픽은 `G1_RGBD_DEPTH_TOPIC`과 `G1_RGB_TOPIC`으로 지정한다. [RealSense ROS 2 설정](https://github.com/realsenseai/realsense-ros#usage)
 - 카메라 위치는 정책의 장착 프리셋과 수신 시점에 가까운 기록 자세를 사용한다. 실기에서 시야 정합이 중요하면 실제 카메라 장착 보정과 odometry를 확인한다. `G1_RGBD_RECORD_HZ`로 영상 기록률을 지정하고, `G1_TRACE_RGBD=0`으로 카메라 프레임 기록을 끈다.

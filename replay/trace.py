@@ -87,8 +87,8 @@ class Trace:
         images = tensor.reshape(-1, *tensor.shape[-2:])
         return images[channel] if -len(images) <= channel < len(images) else None
 
-    def depth_preview(self, frame) -> np.ndarray:
-        image = self.depth_tensor(frame)
+    def depth_preview(self, frame, channel: int = -1) -> np.ndarray:
+        image = self.depth_tensor(frame, channel)
         if image is None:
             return np.zeros((58, 87), dtype=np.uint8)
         return np.nan_to_num(np.clip((image + 0.5) * 255, 0, 255)).astype(np.uint8)

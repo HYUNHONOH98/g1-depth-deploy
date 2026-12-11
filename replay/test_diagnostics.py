@@ -9,6 +9,7 @@ from replay.dashboard import WINDOW_TICKS, _finite_lists, window_start
 from replay.depth_cloud import DepthCloud, _camera_points, camera_streams
 from replay.export import _overlay
 from replay.telemetry import _elapsed_ms, _hertz
+from replay.trace import Trace
 
 
 class TestDiagnostics(unittest.TestCase):
@@ -77,6 +78,30 @@ class TestDiagnostics(unittest.TestCase):
                  np.array([[255, 0, 0], [0, 255, 0]], np.uint8))
         np.testing.assert_array_equal(image[4, 4], [0, 255, 0])
         np.testing.assert_array_equal(image[4, 5], [0, 0, 0])
+
+    def test_policy_replay_uses_selected_tick_and_camera_even_with_rgbd_available(self):
+        metadata = {"parent_link": "torso_link", "offset_m": [0, 0, 0], "rpy_deg": [0, 0, 0],
+                    "raster_hw": [1, 1], "crop_tblr": [0, 0, 0, 0], "fov_deg": [90, 90],
+                    "near_m": 0.1, "far_m": 2.5}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / f"rgbd_{1:019d}_upper.npz"
+            np.savez(path, depth=[[2.0]], depth_scale=1.0, rgb_jpeg=np.empty(0, np.uint8), intrinsics=np.eye(3),
+                     distortion=np.zeros(5), distortion_model="plumb_bob")
+            trace = Trace.__new__(Trace)
+            trace.camera_frames = [path]
+            trace.tick_ns = np.array([1, 20_000_001])
+            trace.depth_input = "depth"
+            trace.manifest = {"cameras": {"upper": dict(metadata, policy_channel=0),
+                                          "lower": dict(metadata, policy_channel=1)}}
+            upper, lower = camera_streams(trace)
+            frame = {"tick_ns": trace.tick_ns[1], "inference_ran": True,
+                     "backbone_in_depth": np.array([[[0.0]], [[0.25]]])}
+            self.assertEqual(upper.sample(1, frame).pose_index, 0)
+            for camera, expected_z, expected_gray in ((upper, 1.3, 127), (lower, 1.9, 191)):
+                sample = camera.sample_policy(1, frame, preview=True)
+                self.assertEqual(sample.pose_index, 1)
+                np.testing.assert_allclose(sample.points, [[0, 0, expected_z]])
+                np.testing.assert_array_equal(sample.image, [[expected_gray]])
 
     def test_missing_stamps_and_dropped_tick_gaps_produce_correct_metrics(self):
         np.testing.assert_allclose(_elapsed_ms(np.array([4_000_000, 20]), np.array([1_000_000, 0])), [3, np.nan])
