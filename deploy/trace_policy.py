@@ -48,7 +48,7 @@ class _ObservedSession(_Observed):
             self._policy._record(**{f"{self._name}_onnx_ms": (end_ns - start_ns) / 1e6})
             if self._name == "backbone":
                 depth = next(iter(input_feed.values()))
-                self._policy._record(policy_depth=depth.reshape(-1, *depth.shape[-2:])[-1])
+                self._policy._trace_policy_depth(depth)
         if recording and self._policy._record_policy_tensors:
             self._policy._record(**{f"{self._name}_out_{name}": value for name, value in zip(outputs, result, strict=True)})
         return result
@@ -163,9 +163,9 @@ class RecordedDepthPolicy(DepthDistillationPolicy):
 
         self._observe_sessions()
         self.interface.unitree_interface = _ObservedSdk(sdk, self)
-        self._depth_sensor = _ObservedDepthSensor(self._depth_sensor, self)
+        self._depth_sensor = self._trace_depth_sensor()
         try:
-            with record_camera(self._writer.path, os.environ.get("G1_TRACE_SOURCE", "real")):
+            with self._trace_camera_capture():
                 super().run()
         finally:
             self._odom.close()
@@ -173,19 +173,37 @@ class RecordedDepthPolicy(DepthDistillationPolicy):
             if self._capture_error is not None:
                 logger.warning(f"[Rollout] Some ticks could not be captured: {self._capture_error}")
 
+    def _trace_depth_sensor(self):
+        return _ObservedDepthSensor(self._depth_sensor, self)
+
+    def _trace_camera_capture(self):
+        return record_camera(self._writer.path, os.environ.get("G1_TRACE_SOURCE", "real"))
+
+    def _trace_imu_frame(self, source):
+        return "pelvis" if source == "sim" else "torso"
+
+    def _trace_camera_metadata(self):
+        return {"camera": _camera_metadata(self.config.camera)}
+
+    def _trace_depth_field(self):
+        return ("policy_depth", "f4", self.depth_image_shape)
+
+    def _trace_policy_depth(self, depth):
+        self._record(policy_depth=depth.reshape(-1, *depth.shape[-2:])[-1])
+
     def _open_trace(self):
         source = os.environ.get("G1_TRACE_SOURCE", "real")
         models = {"backbone": self.depth_backbone_session, "student": self.onnx_policy_session}
         metadata = {
             "source": source,
-            "imu_frame": "pelvis" if source == "sim" else "torso",
+            "imu_frame": self._trace_imu_frame(source),
             "nominal_hz": self.rl_rate,
             "started_unix_ns": time.time_ns(),
             "started_monotonic_ns": time.monotonic_ns(),
             "joint_names": list(self.robot_config.dof_names),
             "joint_to_motor": list(self.robot_config.joint2motor),
             "joint_limits": _joint_limits(),
-            "camera": _camera_metadata(self.config.camera),
+            **self._trace_camera_metadata(),
             "records_policy_tensors": self._record_policy_tensors,
             "model_joint_names": self._model_joint_names,
             "observation_terms": {
@@ -230,7 +248,7 @@ class RecordedDepthPolicy(DepthDistillationPolicy):
             ("odom_velocity", "f8", (3,)), ("odom_yaw_speed", "f8"),
         ]
         inference = [("backbone_onnx_ms", "f4"), ("student_onnx_ms", "f4"), ("depth_shm_read_ms", "f4"),
-                     ("policy_depth", "f4", self.depth_image_shape)]
+                     self._trace_depth_field()]
         if self._record_policy_tensors:
             inference.extend([("actor_obs", "f8", self.obs_buf_dict["actor_obs"].shape),
                               ("inference_velocity_command", "f4", commands),

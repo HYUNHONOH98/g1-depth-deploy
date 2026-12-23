@@ -58,3 +58,21 @@ docker compose -f compose.dual.yaml run --rm \
   -v "$CHECKPOINT_DIR/dual_onnx:/opt/dual-models:ro" dual \
   --models /opt/dual-models --real --interface "$ROBOT_ETHERNET" --imu-frame "$LOWSTATE_IMU_FRAME"
 ```
+
+## Notion 자동 업로드와 로컬 정리
+
+[Notion 연결 안내](notion.md)를 참고해 배포 PC의 `.notion.env`에 `G1_NOTION_PAGE_ID`와 `NOTION_TOKEN`을 설정한다. 기존 `Experiment logs → G1 Rollouts`를 사용한다. 백그라운드 동기화는 별도 컨테이너에서 실행되므로 터미널을 닫거나 PC를 재부팅해도 동작한다. 기존 오프라인 이미지 묶음에는 배포 이미지와 MuJoCo 리플레이 이미지가 모두 들어 있다. 호스트에 MuJoCo를 직접 설치할 필요는 없다.
+
+```bash
+chmod 600 .notion.env
+bash scripts/run_dual_notion.sh "$CHECKPOINT_DIR/dual_onnx" "$ROBOT_ETHERNET" "$LOWSTATE_IMU_FRAME"
+```
+
+제어 기록은 50 Hz로 저장하고, 두 카메라의 현재 depth 미리보기는 10 Hz로 저장한다. 세션을 정상 종료하면 동기화 프로그램이 유휴 상태에서 30초마다 대기열을 확인한다. Notion에 먼저 연결한 뒤 ZIP과 MP4를 만들어 업로드한다. 첨부를 다시 읽어 로컬 파일과 SHA-256 및 길이가 모두 맞으면 해당 세션 폴더를 삭제한다. 업로드 중 네트워크가 끊기거나 파일 크기 한도에 걸리면 폴더를 보존하고 재시도한다. 강제 종료로 완료되지 않은 기록은 로컬에 남는다.
+
+관리 대상은 `rollouts/notion-pending`에서 이 모드로 생성한 세션이다. 다른 기존 기록이나 Notion에서 내려받은 기록은 이 대기열에 넣지 않는다. 이 모드의 Docker 출력은 디스크에 저장하지 않는다. Notion 첨부 확인은 다운로드 데이터를 디스크에 복제하지 않고 수행한다.
+
+```bash
+bash scripts/run_dual_notion.sh --sync-only   # 로봇 실행 없이 대기열 자동 처리
+bash scripts/run_dual_notion.sh --sync-once   # 대기열 점검과 오류 확인
+```

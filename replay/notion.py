@@ -141,9 +141,11 @@ class Notion:
         return upload_id
 
 
-def publish(trace: Trace, *, api: Notion | None = None) -> str:
-    if api is None:
-        api = Notion.from_environment()
+def publish(trace: Trace, *, api: Notion | None = None, source_id: str | None = None) -> str:
+    return publish_page(trace, api=api, source_id=source_id)["url"]
+
+
+def rollout_destination(api: Notion):
     page_id = os.environ.get("G1_NOTION_PAGE_ID")
     if not page_id:
         raise ValueError("Set G1_NOTION_PAGE_ID to the Experiment logs page ID")
@@ -151,16 +153,25 @@ def publish(trace: Trace, *, api: Notion | None = None) -> str:
     page = api.request("GET", f"pages/{parent}")
     if page.get("archived") or page.get("in_trash"):
         raise ValueError("Experiment logs is archived")
+    return api.rollout_data_source(parent)
+
+
+def publish_page(trace: Trace, *, api: Notion | None = None, source_id: str | None = None) -> dict:
+    if api is None:
+        api = Notion.from_environment()
     manifest = trace.manifest
-    source_id = api.rollout_data_source(parent)
+    if source_id is None:
+        source_id = rollout_destination(api)
     run_id = manifest["run_id"]
     environment = ENVIRONMENTS.get(manifest["source"])
     if environment is None:
         raise ValueError(f"Unknown rollout environment: {manifest['source']}")
     existing = api.find_rollout(source_id, run_id)
     if existing is not None:
+        if existing.get("archived") or existing.get("in_trash"):
+            raise ValueError(f"Notion rollout {run_id} is archived")
         api.rollout_attachments(existing["id"])
-        return existing["url"]
+        return existing
 
     diagnostics = Measurements(trace)
     summary, tables = _report(trace, diagnostics)
@@ -185,7 +196,7 @@ def publish(trace: Trace, *, api: Notion | None = None) -> str:
         "children": children,
     })
     api.rollout_attachments(page["id"])
-    return page["url"]
+    return page
 
 
 def _replay_instructions(run_id: str) -> list:

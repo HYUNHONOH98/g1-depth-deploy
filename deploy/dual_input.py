@@ -127,8 +127,8 @@ class LiveHistory:
         age = (now - stamp) / 1e9 if sequence else float("inf")
         if not sequence or now - stamp >= STALE_NS:
             self.samples.clear()
-            return SimpleNamespace(checked=True, state="FAILED", stale_s=age)
-        return SimpleNamespace(checked=True, state="OK", stale_s=max(0., age))
+            return SimpleNamespace(checked=True, state="FAILED", stale_s=age, seq=sequence)
+        return SimpleNamespace(checked=True, state="OK", stale_s=max(0., age), seq=sequence)
 
     def get_latest(self, now_ns=None):
         now = time.monotonic_ns() if now_ns is None else now_ns

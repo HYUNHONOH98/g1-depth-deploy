@@ -79,6 +79,12 @@ class Trace:
     def depth_tensor(self, frame, channel: int = -1) -> np.ndarray | None:
         if not frame["inference_ran"]:
             return None
+        if self.manifest.get("policy_depth_layout") == "sparse_current_native_pair":
+            pair = frame.get("policy_depth")
+            if pair is None or not -len(pair) <= channel < len(pair):
+                return None
+            image = pair[channel]
+            return image if np.isfinite(image).any() else None
         tensor = frame.get(f"backbone_in_{self.depth_input}")
         if channel == -1:
             tensor = frame.get("policy_depth", tensor)

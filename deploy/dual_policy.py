@@ -75,7 +75,7 @@ class DualD435Policy(DepthDistillationPolicy):
         self.onnx_kp = np.asarray(json.loads(metadata["kp"]))
         self.onnx_kd = np.asarray(json.loads(metadata["kd"]))
         self.policy_action_scale = np.asarray(json.loads(metadata["action_scale"]), dtype=np.float32)
-        self.policy = lambda obs: ort.run(self.onnx_output_names, obs)
+        self.policy = lambda obs: self.onnx_policy_session.run(self.onnx_output_names, obs)
 
     def _init_depth_sensor(self):
         self._depth_sensor = self.dual_history

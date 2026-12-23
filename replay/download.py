@@ -43,24 +43,29 @@ def download_rollout(page: str, root: Path) -> Path:
 
 
 def _download_file(api: Notion, block: dict, path: Path) -> None:
+    with path.open("xb") as output:
+        for chunk in attachment_bytes(api, block, path.name):
+            output.write(chunk)
+
+
+def attachment_bytes(api: Notion, block: dict, filename: str):
     kind = block["type"]
     for attempt in range(2):
         url = block[kind]["file"]["url"]
         if urlsplit(url).scheme != "https":
-            raise ValueError(f"Expected an HTTPS download for {path.name}")
+            raise ValueError(f"Expected an HTTPS download for {filename}")
         try:
             # Use an independent request. The Notion bearer token stays with the API client.
             with requests.get(url, stream=True, timeout=(10, 120), allow_redirects=False) as response:
                 if response.status_code == 200:
-                    with path.open("xb") as output:
-                        for chunk in response.iter_content(chunk_size=MIB):
-                            output.write(chunk)
+                    yield from response.iter_content(chunk_size=MIB)
                     return
                 if response.status_code not in (401, 403, 410) or attempt:
-                    raise RuntimeError(f"Notion attachment {path.name} returned HTTP {response.status_code}")
+                    raise RuntimeError(f"Notion attachment {filename} returned HTTP {response.status_code}")
         except requests.RequestException as error:
-            raise RuntimeError(f"Could not download {path.name} ({type(error).__name__})") from None
+            raise RuntimeError(f"Could not download {filename} ({type(error).__name__})") from None
         block = api.request("GET", f"blocks/{block['id']}")
+
 
 
 def _extract_rollout(staging: Path) -> None:

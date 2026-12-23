@@ -36,6 +36,8 @@ class DepthCloud:
             metadata = trace.manifest.get("camera")
         if metadata is None:
             metadata, self.orientation = _legacy_camera()
+        elif "optical_to_torso_wxyz" in metadata:
+            self.orientation = Rotation.from_quat(np.roll(metadata["optical_to_torso_wxyz"], -1)).as_matrix()
         else:
             optical_in_torso = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
             self.orientation = Rotation.from_euler("xyz", metadata["rpy_deg"], degrees=True).as_matrix() @ optical_in_torso
@@ -46,8 +48,11 @@ class DepthCloud:
         self.near = metadata["near_m"]
         self.far = metadata["far_m"]
         self.policy_channel = metadata.get("policy_channel", -1)
-        focal = 0.5 / np.tan(np.deg2rad(metadata["fov_deg"]) / 2)
-        self.fallback = np.array(metadata.get("normalized_intrinsics", [*focal, 0.5, 0.5]))
+        self.fallback = metadata.get("normalized_intrinsics")
+        if self.fallback is None:
+            focal = 0.5 / np.tan(np.deg2rad(metadata["fov_deg"]) / 2)
+            self.fallback = [*focal, 0.5, 0.5]
+        self.fallback = np.asarray(self.fallback)
         self.frames, stamps = [], []
         for path in trace.camera_frames:
             match = CAMERA_FILENAME.fullmatch(path.name)
@@ -72,6 +77,18 @@ class DepthCloud:
 
     def sample_policy(self, index, frame, *, preview=False):
         depth = self.trace.depth_tensor(frame, self.policy_channel)
+        if depth is None and self.trace.manifest.get("policy_depth_layout") == "sparse_current_native_pair":
+            # Hold the most recent recorded pair for display at intervening ticks.
+            tick = frame["tick_ns"]
+            while index > 0 and tick - frame["tick_ns"] < 150_000_000:
+                index -= 1
+                frame = self.trace.frame(index)
+                if not frame["inference_ran"]:
+                    break
+                depth = self.trace.depth_tensor(frame, self.policy_channel)
+                if depth is not None and tick - frame["tick_ns"] <= 150_000_000:
+                    break
+                depth = None
         if depth is None:
             return None
         intrinsics = np.asarray(frame.get("camera_intrinsics", self.fallback)) if self.name is None else self.fallback

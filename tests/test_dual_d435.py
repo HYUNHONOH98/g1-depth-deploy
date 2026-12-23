@@ -21,6 +21,7 @@ from deploy.dual_input import (
 )
 from deploy.dual_models import check_bundle_output, load_bundle
 from deploy.dual_policy import DualD435Policy, policy_config, torso_gyro_to_pelvis
+from deploy.dual_recording import native_pair
 from deploy.export_dual import PairBackbone, export, modules_from_state
 
 
@@ -43,6 +44,14 @@ class DualD435Test(unittest.TestCase):
             self.assertGreater(image[22, 40].item(), image[-22, 40].item())
         self.assertTrue((pair[0, 0, :, :14] == .5).all())
         self.assertTrue((pair[0, 1, :14, :] == .5).all())
+
+    def test_recorded_views_keep_independent_optical_rasters(self):
+        from deploy.dual_contract import upright_depth_pair
+
+        native = torch.linspace(-.5, .5, 2 * 58 * 87).reshape(1, 2, 58, 87)
+        newest = upright_depth_pair(native)
+        history = torch.cat((newest, torch.zeros((1, 8, 87, 87))), dim=1).numpy()
+        np.testing.assert_array_equal(native_pair(history), native[0].numpy().astype(np.float16))
 
     def test_pinhole_and_pairing(self):
         k = RIG["intrinsics"]

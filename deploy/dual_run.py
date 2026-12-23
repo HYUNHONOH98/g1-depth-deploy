@@ -2,6 +2,7 @@
 
 import argparse
 import multiprocessing
+import os
 from pathlib import Path
 import signal
 import socket
@@ -63,7 +64,12 @@ def run(args):
 
         control = manifest["control"]
         config = policy_config(paths, control, args.interface)
-        policy = DualD435Policy(config, history, args.imu_frame, control["action_clip"], backbone, actor)
+        policy_class = DualD435Policy
+        if os.environ.get("G1_TRACE_DIR"):
+            from deploy.dual_recording import RecordedDualD435Policy
+
+            policy_class = RecordedDualD435Policy
+        policy = policy_class(config, history, args.imu_frame, control["action_clip"], backbone, actor)
         policy.run()
     finally:
         stop.set()
