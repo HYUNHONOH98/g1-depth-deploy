@@ -14,3 +14,6 @@ depth_distillation_trace_training_start = "deploy.training_start:RecordedTrainin
 
 [tool.setuptools]
 packages = ["deploy"]
+
+[tool.setuptools.package-data]
+deploy = ["dual_d435.json"]

@@ -1,0 +1,10 @@
+ARG BASE_IMAGE=g1-depth-deploy:php-d435i
+FROM ${BASE_IMAGE}
+
+WORKDIR /app
+COPY pyproject.toml /tmp/g1-dual-package/
+COPY deploy /tmp/g1-dual-package/deploy
+RUN python -m pip install --no-deps --no-build-isolation /tmp/g1-dual-package \
+    && rm -rf /tmp/g1-dual-package
+ENTRYPOINT ["/ros_entrypoint.sh", "python", "-m", "deploy.dual_run"]
+CMD []

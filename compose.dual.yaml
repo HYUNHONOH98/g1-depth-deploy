@@ -1,0 +1,15 @@
+services:
+  dual:
+    image: g1-depth-deploy:dual-d435
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile.dual
+    network_mode: host
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      ROS_LOCALHOST_ONLY: "0"
+      WANDB_MODE: disabled
+    init: true
+    stdin_open: true
+    tty: true

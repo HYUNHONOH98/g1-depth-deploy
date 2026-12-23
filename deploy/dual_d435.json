@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "parent_link": "torso_link",
+  "extrinsics_source": "G1 dual D435 clean-rib bracket CAD nominal left IR origins",
+  "input_camera_order": [
+    "upper",
+    "lower"
+  ],
+  "control_hz": 50,
+  "history_offsets_ticks": [
+    0,
+    10,
+    20,
+    30,
+    40
+  ],
+  "intrinsics": {
+    "height": 60,
+    "width": 80,
+    "fx": 48.47935,
+    "fy": 48.47935,
+    "cx": 40.33539,
+    "cy": 30.24609
+  },
+  "range_m": [
+    0.1,
+    2.5
+  ],
+  "native_hw": [
+    58,
+    87
+  ],
+  "input_hw": [
+    87,
+    87
+  ],
+  "cameras": {
+    "upper": {
+      "xyz_m": [
+        0.1592041000308992,
+        0.0,
+        0.08404635357242235
+      ],
+      "optical_to_torso_wxyz": [
+        0.0,
+        -0.43837114678907757,
+        0.0,
+        -0.898794046299167
+      ],
+      "upright_quarter_turns_ccw": 1,
+      "topic": "/g1/upper/depth/image_rect_raw",
+      "camera_info_topic": "/g1/upper/depth/camera_info",
+      "optical_elevation_deg": 38.0
+    },
+    "lower": {
+      "xyz_m": [
+        0.11526550968056537,
+        0.017500000000000005,
+        0.0381275911433862
+      ],
+      "optical_to_torso_wxyz": [
+        0.35355339059327395,
+        -0.6123724356957945,
+        0.6123724356957945,
+        -0.3535533905932738
+      ],
+      "upright_quarter_turns_ccw": 0,
+      "topic": "/g1/lower/depth/image_rect_raw",
+      "camera_info_topic": "/g1/lower/depth/camera_info",
+      "optical_elevation_deg": -30.0
+    }
+  }
+}

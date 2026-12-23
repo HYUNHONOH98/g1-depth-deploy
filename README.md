@@ -1,5 +1,7 @@
 # G1 Depth Deploy
 
+**D435 두 대를 쓰는 G1 학습·배포는 [Dual D435 실행 안내](docs/dual-d435.md)를 참고한다.**
+
 Unitree G1용 PHP D435i 정책을 외부 Linux PC의 Docker에서 배포한다. MuJoCo와 실기는 동일한 `g1-depth-deploy:php-d435i` 이미지와 실행 코드, ONNX 모델, ROS 2 수신기, 전처리, 공유 메모리를 사용한다.
 
 ```text
