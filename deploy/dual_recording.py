@@ -45,6 +45,7 @@ class RecordedDualD435Policy(RecordedDepthPolicy, DualD435Policy):
         return {
             "cameras": cameras, "rig_sha256": RIG_SHA256, "policy_depth_hz": TRACE_DEPTH_HZ,
             "policy_depth_layout": "sparse_current_native_pair", "history_offsets_ticks": FRAME_OFFSETS,
+            "control_input": "wireless_buttons" if self.wireless_buttons else self.config.task.state_input,
         }
 
     def _trace_depth_field(self):

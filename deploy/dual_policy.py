@@ -13,7 +13,7 @@ from deploy.dual_contract import CONTROL_HZ, INPUT_HW
 from deploy.dual_input import DepthUnavailable
 
 
-def policy_config(paths, control, interface):
+def policy_config(paths, control, interface, *, wireless_buttons=False):
     preset = g1_wbt_distillation_d435i
     old_robot = preset.robot
     training_names = control["dof_names"]
@@ -31,7 +31,8 @@ def policy_config(paths, control, interface):
     observation = replace(preset.observation, obs_dims={**preset.observation.obs_dims,
                                                         "cam_depth": INPUT_HW[0] * INPUT_HW[1]},
                           history_length_dict={**preset.observation.history_length_dict, "depth_obs": 1})
-    task = replace(preset.task, interface=interface, rl_rate=CONTROL_HZ, model_path=tuple(map(str, paths)))
+    inputs = {"velocity_input": "interface", "state_input": "interface"} if wireless_buttons else {}
+    task = replace(preset.task, interface=interface, rl_rate=CONTROL_HZ, model_path=tuple(map(str, paths)), **inputs)
     return replace(preset, robot=robot, camera=camera, observation=observation, task=task, secondary=None)
 
 
@@ -46,13 +47,43 @@ def torso_gyro_to_pelvis(gyro, waist_angles, waist_rates):
 
 
 class DualD435Policy(DepthDistillationPolicy):
-    def __init__(self, config, history, imu_frame, action_clip, backbone, actor):
+    def __init__(self, config, history, imu_frame, action_clip, backbone, actor, *, wireless_buttons=False):
+        self.wireless_buttons = wireless_buttons
         self.dual_history = history
         self.imu_frame = imu_frame
         self.action_clip = action_clip
         self._validated_backbone = backbone
         self._validated_actor = actor
         super().__init__(config)
+
+    def _create_input_providers(self):
+        if not self.wireless_buttons:
+            return super()._create_input_providers()
+        from deploy.dual_buttons import WirelessButtons
+
+        self.use_keyboard = False
+        self._velocity_input = self._command_provider = WirelessButtons(
+            self.interface, lambda: self.use_policy_action,
+            lambda: self.active_velocity_command_idx == 1,
+        )
+        self._command_provider.start()
+
+    def run(self):
+        if not self.wireless_buttons:
+            return super().run()
+        logger.info("Wireless buttons: neutral -> policy STAND; A forward/stand; Y hold; L1+R1 exit. "
+                    "Analog sticks are ignored")
+        try:
+            super().run()
+        finally:
+            # Runs before the outer recording context closes, including on
+            # Ctrl-C / SIGTERM / the KILL command. This is a best-effort final
+            # damping write, not an emergency stop or a post-exit pose guarantee.
+            try:
+                self._handle_stop_policy()
+                self.policy_action()
+            except Exception:
+                logger.exception("Could not send the final damping command")
 
     def _load_depth_backbone(self, model_path):
         self.depth_backbone_session = self._validated_backbone
@@ -111,8 +142,23 @@ class DualD435Policy(DepthDistillationPolicy):
         if self._depth_sensor.liveness().state == "FAILED":
             logger.warning("Cannot start the policy until both cameras deliver fresh depth")
             return
+        if self.wireless_buttons:
+            state = np.asarray(self.interface.get_low_state())
+            if (state.shape != (1, 13 + 2 * self.num_dofs) or not np.isfinite(state).all()
+                    or not .9 <= np.linalg.norm(state[0, 3:7]) <= 1.1):
+                logger.warning("Cannot start the policy without a finite G1 state and valid IMU quaternion. "
+                               "Press A to retry in STAND")
+                return
+            self.set_velocity_command(0, announce=False)
         super()._handle_start_policy()
         self.last_policy_action.fill(0)
+
+    def _print_control_status(self):
+        if not self.wireless_buttons:
+            return super()._print_control_status()
+        mode = "policy" if self.use_policy_action else "hold" if self._stiff_hold_active else "damping"
+        command = "FORWARD" if self.active_velocity_command_idx == 1 else "STAND"
+        logger.info(f"Wireless control: {mode} / {command} | A toggle/resume STAND | Y hold | L1+R1 exit")
 
     def rl_inference(self, robot_state_data):
         feed = self.prepare_obs_for_rl(robot_state_data)

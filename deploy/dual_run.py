@@ -63,13 +63,14 @@ def run(args):
         from deploy.dual_policy import DualD435Policy, policy_config
 
         control = manifest["control"]
-        config = policy_config(paths, control, args.interface)
+        config = policy_config(paths, control, args.interface, wireless_buttons=args.wireless_buttons)
         policy_class = DualD435Policy
         if os.environ.get("G1_TRACE_DIR"):
             from deploy.dual_recording import RecordedDualD435Policy
 
             policy_class = RecordedDualD435Policy
-        policy = policy_class(config, history, args.imu_frame, control["action_clip"], backbone, actor)
+        policy = policy_class(config, history, args.imu_frame, control["action_clip"], backbone, actor,
+                              wireless_buttons=args.wireless_buttons)
         policy.run()
     finally:
         stop.set()
@@ -89,9 +90,14 @@ def main():
     parser.add_argument("--real", action="store_true", help="Connect to the G1 hardware, otherwise only check depth/ONNX")
     parser.add_argument("--interface", help="Robot-facing Ethernet interface required with --real")
     parser.add_argument("--imu-frame", choices=("torso", "pelvis"), help="Frame of the Unitree LowState IMU")
+    parser.add_argument("--wireless-buttons", action="store_true",
+                        help="With --real, auto-start in stand; A toggles forward/stand, Y holds, L1+R1 exits. "
+                             "Analog sticks are ignored")
     args = parser.parse_args()
     if not np.isfinite(args.timeout) or args.timeout <= 1:
         parser.error("--timeout must be a finite duration over one second")
+    if args.wireless_buttons and not args.real:
+        parser.error("--wireless-buttons requires --real")
     if args.real:
         if not (args.models and args.interface and args.interface != "lo" and args.imu_frame):
             parser.error("--real requires --models, a robot-facing --interface, and --imu-frame")

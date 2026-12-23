@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -21,7 +22,7 @@ from deploy.dual_input import (
 )
 from deploy.dual_models import check_bundle_output, load_bundle
 from deploy.dual_policy import DualD435Policy, policy_config, torso_gyro_to_pelvis
-from deploy.dual_recording import native_pair
+from deploy.dual_recording import RecordedDualD435Policy, native_pair
 from deploy.export_dual import PairBackbone, export, modules_from_state
 
 
@@ -154,6 +155,59 @@ class DualD435Test(unittest.TestCase):
                 self.assertFalse(policy.use_policy_action)
                 self.assertEqual(sdk.send_low_command.call_count, 2)
                 self.assertIsNotNone(sdk.send_low_command.call_args.kwargs["kp_override"])
+
+            # Drive the real recorded policy loop only through fake wireless
+            # packets and a fake SDK. Verify ONNX commands and final flush.
+            from deploy.dual_buttons import A, QUIT, Y
+
+            button_cfg = policy_config(paths, meta["control"], "lo", wireless_buttons=True)
+            self.assertEqual((button_cfg.task.velocity_input, button_cfg.task.state_input), ("interface", "interface"))
+            sdk = Mock(kp_level=1.0, no_action=0)
+            sdk.get_low_state.return_value = state
+            sdk.unitree_interface.read_odom_state.return_value = SimpleNamespace(
+                position=(0., 0., 0.), quat=(1., 0., 0., 0.), velocity=(0., 0., 0.), yaw_speed=0.,
+            )
+            packets = iter((A, 0, A, A, 0, A, 0, Y, 0, A, 0, QUIT | A))
+
+            def packet():
+                now = time.monotonic_ns()
+                live_buffer.publish(now, 0, now, np.zeros((2, 87, 87), np.float32))
+                return SimpleNamespace(keys=next(packets), ly=1., lx=1., rx=1.)
+
+            sdk.get_joystick_msg.side_effect = packet
+            trace_root = root / "recorded"
+            trace_root.mkdir()
+            with patch("holosoma_inference.policies.base.create_interface", return_value=sdk), \
+                    patch.dict(os.environ, G1_TRACE_DIR=str(trace_root), G1_TRACE_RUN_ID="buttons", G1_TRACE_SOURCE="sim"), \
+                    patch("holosoma_inference.inputs.impl.keyboard.get_keyboard_listener") as keyboard:
+                policy = RecordedDualD435Policy(button_cfg, LiveHistory(live_buffer), "torso", 100., backbone, actor,
+                                                wireless_buttons=True)
+                policy.rate.sleep = lambda: None
+
+                def send(q, dq, tau, *args, kp_override=None, kd_override=None):
+                    policy.interface.unitree_interface.write_low_command(SimpleNamespace(
+                        q_target=q.copy(), dq_target=dq.copy(), tau_ff=tau.copy(),
+                        kp=kp_override if kp_override is not None else np.asarray(button_cfg.robot.motor_kp),
+                        kd=kd_override if kd_override is not None else np.asarray(button_cfg.robot.motor_kd),
+                    ))
+
+                sdk.send_low_command.side_effect = send
+                with self.assertRaises(SystemExit):
+                    policy.run()
+                keyboard.assert_not_called()
+
+            recorded = trace_root / "buttons"
+            report = json.loads((recorded / "manifest.json").read_text())
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["control_input"], "wireless_buttons")
+            self.assertEqual(report["written_ticks"], 12)
+            with np.load(recorded / "chunk_000000.npz", allow_pickle=False) as ticks:
+                self.assertEqual(ticks["command_index"].tolist(), [0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+                self.assertEqual(ticks["mode"][[0, 1, 7, 9, -1]].tolist(),
+                                 ["stiff hold", "policy", "stiff hold", "policy", "damping"])
+                np.testing.assert_array_equal(ticks["sdk_kp"][-1], np.zeros(29))
+                self.assertTrue((ticks["sdk_kd"][-1] > 0).all())
+                self.assertFalse(ticks["inference_ran"][-1])
             manifest = folder / "dual_manifest.json"
             meta["rig_sha256"] = "another rig"
             manifest.write_text(json.dumps(meta))
